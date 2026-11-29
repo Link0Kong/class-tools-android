@@ -28,7 +28,7 @@ internal data class HomeCardChannel(
 
     fun pick(english: Boolean, history: Map<String, Long>, now: Long, last: String?, seed: Int): HomeCardItem? {
         if (!show.phrase) return null
-        val eligible = items.filter { english || it.group != "ENGLISH_SENTENCE" }
+        val eligible = items.filter { english || it.group !in ENGLISH_GROUPS }
         val alternatives = eligible.filter { it.id != last }.ifEmpty { eligible }
         if (alternatives.isEmpty()) return null
         val cutoff = now - recentHours * 3_600_000L
@@ -42,6 +42,7 @@ internal data class HomeCardChannel(
     }
 }
 
+private val ENGLISH_GROUPS = setOf("ENGLISH_SENTENCE", "ENGLISH_QUOTE")
 private val CHANNEL_REVISION = Regex("[0-9a-f]{64}")
 private val CHANNEL_ID = Regex("card-[0-9a-f]{24}")
 

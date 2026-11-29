@@ -32,5 +32,7 @@ class HomeCardChannelTest {
             HomeCardSections(true, true, true, true, true), listOf(english), source = "server-batch-v2")
         assertEquals(english, card.pick(true, emptyMap(), 1_000_000, null, 0))
         assertEquals(null, card.pick(false, emptyMap(), 1_000_000, null, 0))
+        val quote = english.copy(group = "ENGLISH_QUOTE")
+        assertEquals(null, card.copy(items = listOf(quote)).pick(false, emptyMap(), 1_000_000, null, 0))
     }
 }

@@ -433,7 +433,13 @@ class HomeContextInteractionTest {
             assertTrue(result.validAt(now))
             assertEquals("server-batch-v2", result.card.source)
             val items = result.card.items
-            assertEquals(12, items.count { it.group == "FUN" || it.group == "INTERACTION" })
+            val types = items.groupingBy { it.group }.eachCount()
+            assertEquals(1, types["ENGLISH_SENTENCE"])
+            assertEquals(2, types["ENGLISH_QUOTE"])
+            assertEquals(2, types["POETRY"])
+            assertEquals(3, types["FUN"])
+            assertEquals(1, types["INTERACTION"])
+            assertTrue((types["NEWS"] ?: 0) <= 1)
             assertEquals(items.size, items.map { it.id }.toSet().size)
             assertTrue(emptyCache.length() > 0)
         } finally {
