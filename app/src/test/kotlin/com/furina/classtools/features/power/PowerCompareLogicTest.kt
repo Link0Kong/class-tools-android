@@ -23,6 +23,25 @@ class PowerCompareLogicTest {
     private fun decliningSeries(start: Long, hours: Int, dropPerHour: Double, startQ: Double = 100.0): List<PowerPoint> =
         (0..hours).map { h -> PowerPoint(q = startQ - dropPerHour * h, t = start + h * 3_600_000L) }
 
+    /** 从 start 到 end（含端点）每 stepMs 一个采样，q 按 rate 线性下降。 */
+    private fun seriesUntil(
+        start: Long,
+        end: Long,
+        stepMs: Long,
+        rate: Double,
+        startQ: Double = 2000.0,
+    ): List<PowerPoint> {
+        val out = ArrayList<PowerPoint>()
+        var t = start
+        var q = startQ
+        while (t <= end) {
+            out.add(PowerPoint(q = q, t = t))
+            q -= rate
+            t += stepMs
+        }
+        return out
+    }
+
     // ------------------------------------------------------------ 自然周期窗口
 
     @Test
@@ -56,23 +75,49 @@ class PowerCompareLogicTest {
         assertEquals("上月", previous.label)
     }
 
-    // ------------------------------------------------------------ 覆盖 / 用电
+    // ------------------------------------------------------------ 断档容忍 / 窗口有效性（v2）
 
     @Test
-    fun `覆盖比例按真实采样跨度计算`() {
-        val (current, _) = PowerCompareLogic.windows(PowerRange.H24, now, zone)
-        // 21h 窗口中覆盖约 20h → >0.9
-        val points = decliningSeries(current.start, hours = 20, dropPerHour = 0.5)
-        assertTrue(PowerCompareLogic.coverage(points, current) > 0.9)
-        // 只有两个点跨度 2h → 约 0.095
-        val sparse = listOf(PowerPoint(10.0, current.start + 0), PowerPoint(9.0, current.start + 2 * 3_600_000L))
-        assertTrue(PowerCompareLogic.coverage(sparse, current) < 0.2)
-        // 窗口外采样不计
-        val outside = listOf(PowerPoint(10.0, current.start - 3_600_000L), PowerPoint(9.0, current.end))
-        assertEquals(0.0, PowerCompareLogic.coverage(outside, current), 0.0)
-        assertTrue(PowerCompareLogic.coverage(emptyList(), current) == 0.0)
-        assertTrue(PowerCompareLogic.coverage(listOf(PowerPoint(1.0, current.start)), current) == 0.0)
+    fun `断档容忍为三倍中位采样间隔且不低于 1 小时`() {
+        val start = at(11, 11, 0, 0)
+        // 30 分钟采样 → 3 × 30min = 1.5h
+        val halfHour = seriesUntil(start, start + 6 * 3_600_000L, 1_800_000L, rate = 0.1)
+        assertEquals(5_400_000L, PowerCompareLogic.gapTol(halfHour))
+        // 采样间隔小于 1h → 取下限 1h
+        val sparse = listOf(PowerPoint(10.0, start), PowerPoint(9.0, start + 10 * 60_000L))
+        assertEquals(3_600_000L, PowerCompareLogic.gapTol(sparse))
+        // 空/单点 → 1h
+        assertEquals(3_600_000L, PowerCompareLogic.gapTol(emptyList()))
+        // 慢频房日更（中位 24h）→ 72h（日更点不误判断采）
+        val daily = seriesUntil(start, start + 5 * 24 * 3_600_000L, 24 * 3_600_000L, rate = 1.0)
+        assertEquals(72 * 3_600_000L, PowerCompareLogic.gapTol(daily))
     }
+
+    @Test
+    fun `窗口有效性看最短窗口 首末点贴合与中间断档`() {
+        val (current, _) = PowerCompareLogic.windows(PowerRange.H24, now, zone)
+        // 30 分钟采样、首末点分别落在窗口起终点 → 有效
+        val full = seriesUntil(current.start, current.end, 1_800_000L, rate = 0.5)
+        assertTrue(PowerCompareLogic.windowOk(full, current, PowerRange.H24, full))
+        // 今日 12:00 才开始（首点离起点 12h > 1.5h）→ 无效
+        val late = seriesUntil(current.start + 12 * 3_600_000L, current.end, 1_800_000L, rate = 0.5)
+        assertFalse(PowerCompareLogic.windowOk(late, current, PowerRange.H24, full))
+        // 中间断档 3h（> 1.5h）→ 无效
+        val gap = full.filter { it.t < current.start + 6 * 3_600_000L || it.t > current.start + 8 * 3_600_000L }
+        assertFalse(PowerCompareLogic.windowOk(PowerCompareLogic.pointsIn(gap, current), current, PowerRange.H24, gap))
+        // 末点早停 3h（> 1.5h）→ 无效
+        val earlyEnd = full.filter { it.t <= current.end - 3 * 3_600_000L }
+        assertFalse(
+            PowerCompareLogic.windowOk(
+                PowerCompareLogic.pointsIn(earlyEnd, current),
+                current,
+                PowerRange.H24,
+                earlyEnd,
+            ),
+        )
+    }
+
+    // ------------------------------------------------------------ 用电
 
     @Test
     fun `用电量为窗口内真实下降和 不插值 忽略上升`() {
@@ -110,6 +155,18 @@ class PowerCompareLogicTest {
     }
 
     @Test
+    fun `比较行文案包含今日用电与较昨日同期百分比`() {
+        val (current, previous) = PowerCompareLogic.windows(PowerRange.H24, now, zone)
+        val history = decliningSeries(current.start, 20, dropPerHour = 1.0) +
+            decliningSeries(previous.start, 20, dropPerHour = 0.8, startQ = 90.0)
+        val result = PowerCompareLogic.compare(PowerRange.H24, history, now, zone)
+        val text = PowerCompareLogic.comparisonText(result)!!
+        assertEquals("今日 20.00 度 · 较昨日同期 +25.0%", text)
+        assertTrue(text.contains("今日 20.00 度 · 较昨日同期 +"))
+        assertTrue(text.endsWith("%"))
+    }
+
+    @Test
     fun `当前覆盖不足时不可比较 数据积累中`() {
         val history = listOf(
             PowerPoint(100.0, now - 3_600_000L),
@@ -119,6 +176,31 @@ class PowerCompareLogicTest {
         assertFalse(result.available)
         assertEquals("数据积累中", result.reason)
         assertNull(result.badgeText)
+        assertNull(PowerCompareLogic.comparisonText(result))
+    }
+
+    @Test
+    fun `今日断采 12 小时后 24h 档不可比`() {
+        val (_, previous) = PowerCompareLogic.windows(PowerRange.H24, now, zone)
+        // 昨日采样完整；今日 12:00 前无采样 → 首点离窗口起点 12h（> gapTol 1.5h）
+        val history = seriesUntil(previous.start, previous.end, 1_800_000L, rate = 0.02) +
+            seriesUntil(at(11, 11, 12, 0), now, 1_800_000L, rate = 0.02, startQ = 60.0)
+        val result = PowerCompareLogic.compare(PowerRange.H24, history, now, zone)
+        assertFalse(result.available)
+        assertEquals("数据积累中", result.reason)
+        assertNull(result.percent)
+    }
+
+    @Test
+    fun `00 30 的 24h 窗口太短不可比`() {
+        val earlyNow = LocalDateTime.of(2026, 11, 11, 0, 30).atZone(zone).toInstant().toEpochMilli()
+        val (current, previous) = PowerCompareLogic.windows(PowerRange.H24, earlyNow, zone)
+        val history = seriesUntil(current.start, current.end, 600_000L, rate = 0.01) +
+            seriesUntil(previous.start, previous.end, 600_000L, rate = 0.01)
+        val result = PowerCompareLogic.compare(PowerRange.H24, history, earlyNow, zone)
+        assertFalse(result.available)
+        // 窗口仅 30 分钟（<24h 档 2h 下限）→ 即使采样贴合也不硬比
+        assertEquals("数据积累中", result.reason)
     }
 
     @Test
@@ -144,6 +226,23 @@ class PowerCompareLogicTest {
     }
 
     @Test
+    fun `上一周期用电低于 0 10 度时不可比较`() {
+        val (current, previous) = PowerCompareLogic.windows(PowerRange.H24, now, zone)
+        // 昨日 11h 只下降 0.08 度（>旧 0.01 门槛，但 < v2 的 0.10 度下限）；今日正常
+        val prev = ArrayList<PowerPoint>()
+        var q = 90.0
+        for (h in 0..20) {
+            prev.add(PowerPoint(q, previous.start + h * 3_600_000L))
+            if (h < 10) q -= 0.008
+        }
+        val history = decliningSeries(current.start, 20, dropPerHour = 1.0) + prev
+        val result = PowerCompareLogic.compare(PowerRange.H24, history, now, zone)
+        assertFalse(result.available)
+        assertEquals(0.08, result.previousUse!!, 0.0001)
+        assertEquals("上一周期无有效用电数据", result.reason)
+    }
+
+    @Test
     fun `7d 与 30d 历史不足时自动隐藏`() {
         val (current, _) = PowerCompareLogic.windows(PowerRange.H24, now, zone)
         val history = decliningSeries(current.start, 20, dropPerHour = 1.0)
@@ -152,6 +251,51 @@ class PowerCompareLogicTest {
         val all = PowerCompareLogic.compareAll(history, now, zone)
         assertEquals(3, all.size)
         assertTrue(all.containsKey(PowerRange.H24))
+    }
+
+    @Test
+    fun `只有 30 天历史时 30d 档不可比`() {
+        // 云端只保留 30 天：上月同期整段缺失 → 不拿残缺周期硬算
+        val history = seriesUntil(now - 30L * 24 * 3_600_000L, now, 1_800_000L, rate = 0.02)
+        val result = PowerCompareLogic.compare(PowerRange.D30, history, now, zone)
+        assertFalse(result.available)
+        assertEquals("上一周期数据不足", result.reason)
+        assertNull(result.percent)
+        assertNull(PowerCompareLogic.comparisonText(result))
+    }
+
+    @Test
+    fun `75 天历史时 30d 档可比`() {
+        val (current, _) = PowerCompareLogic.windows(PowerRange.D30, now, zone)
+        // 30 分钟采样、75 天；11-01 前 -0.01 度/段，本月 -0.02 度/段：
+        // 本月 10.44 度、上月同期 5.22 度 → +100.0%（与仓库 70d 分片取数的独立重算一致）。
+        val points = ArrayList<PowerPoint>()
+        var t = now - 75L * 24 * 3_600_000L
+        var q = 2000.0
+        while (t <= now) {
+            points.add(PowerPoint(q = q, t = t))
+            q -= if (t < current.start) 0.01 else 0.02
+            t += 1_800_000L
+        }
+        val result = PowerCompareLogic.compare(PowerRange.D30, points, now, zone)
+        assertTrue(result.available)
+        assertEquals(10.44, result.currentUse!!, 0.001)
+        assertEquals(5.22, result.previousUse!!, 0.001)
+        assertEquals(100.0, result.percent!!, 0.001)
+        assertEquals("本月 10.44 度", result.basisText)
+        assertEquals("本月 10.44 度 · 较上月同期 +100.0%", PowerCompareLogic.comparisonText(result))
+    }
+
+    @Test
+    fun `慢频房日更采样仍能显示 7d 比较`() {
+        // 13/16 号楼日更：中位间隔 24h → gapTol 72h，7 天档不因采样稀疏被误判
+        val daily = seriesUntil(at(10, 12, 0, 0), at(11, 11, 0, 0), 24 * 3_600_000L, rate = 1.0)
+        val result = PowerCompareLogic.compare(PowerRange.D7, daily, now, zone)
+        assertTrue(result.available)
+        assertEquals(2.0, result.currentUse!!, 0.0001)
+        assertEquals(2.0, result.previousUse!!, 0.0001)
+        assertEquals(0.0, result.percent!!, 0.0001)
+        assertEquals("本周 2.00 度 · 较上周同期 0.0%", PowerCompareLogic.comparisonText(result))
     }
 
     // ------------------------------------------------------------ 比较取数窗口（web cmpSource）
@@ -198,11 +342,17 @@ class PowerCompareLogicTest {
     @Test
     fun `当前周期用电过小时不可比较`() {
         val (current, previous) = PowerCompareLogic.windows(PowerRange.H24, now, zone)
-        // 今日覆盖足够但几乎无下降（≈0.004 度 < 0.01 门槛）
-        val flat = (0..20).map { h -> PowerPoint(50.0 - h * 0.0002, current.start + h * 3_600_000L) }
+        // 今日覆盖足够、只有 4 次 0.01 度下降（合计 0.04：>旧 0.01 门槛，< v2 的 0.05 度下限）
+        val flat = ArrayList<PowerPoint>()
+        var q = 50.0
+        for (h in 0..20) {
+            flat.add(PowerPoint(q, current.start + h * 3_600_000L))
+            if (h < 4) q -= 0.01
+        }
         val prev = decliningSeries(previous.start, 21, dropPerHour = 1.0, startQ = 90.0)
         val result = PowerCompareLogic.compare(PowerRange.H24, flat + prev, now, zone)
         assertFalse(result.available)
+        assertEquals(0.04, result.currentUse!!, 0.0001)
         assertEquals("当前周期无有效用电数据", result.reason)
         assertNull(result.badgeText)
     }
@@ -237,7 +387,7 @@ class PowerCompareLogicTest {
         assertEquals(PowerRange.D30, PowerCompareLogic.normRange(PowerRange.D30, "16号楼"))
     }
 
-    // ------------------------------------------------------------ 文案
+    // ------------------------------------------------------------ 文案 / 常量
 
     @Test
     fun `百分比文案与窗口标题`() {
@@ -248,7 +398,12 @@ class PowerCompareLogicTest {
         val title = PowerCompareLogic.windowTitle(current, previous, zone)
         assertTrue(title.contains("今日 00:00–21:00"))
         assertTrue(title.contains("昨日 00:00–21:00"))
-        assertEquals(0.0, PowerCompareLogic.MIN_COVERAGE - 0.35, 0.0000001)
         assertEquals(0.005, PowerCompareLogic.MIN_DELTA, 0.0)
+        assertEquals(0.05, PowerCompareLogic.MIN_CURRENT_USAGE, 0.0)
+        assertEquals(0.10, PowerCompareLogic.MIN_PREVIOUS_USAGE, 0.0)
+        assertEquals(2 * 3_600_000L, PowerCompareLogic.minSpanMs(PowerRange.H24))
+        assertEquals(12 * 3_600_000L, PowerCompareLogic.minSpanMs(PowerRange.D7))
+        assertEquals(48 * 3_600_000L, PowerCompareLogic.minSpanMs(PowerRange.D30))
+        assertEquals("同期数据不足", PowerCompareLogic.HINT_INSUFFICIENT)
     }
 }

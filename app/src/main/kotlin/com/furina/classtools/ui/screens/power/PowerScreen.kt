@@ -65,8 +65,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.furina.classtools.data.power.PowerDirectoryRepository
@@ -134,8 +137,9 @@ private const val TILE_KEY_USE = "use"
  * - 未选择宿舍 → **0 请求**；选择写入 userdata v6 `power` section（`sel/at/low`）；
  * - 趋势：点击/左右拖动命中最近真实采样点 → 竖线 + 圆点 + **右上角固定气泡**（绘图区外）；
  *   **禁止横向滚动**；空态不画图；
- * - 同期比较：「区间用电」tile 内**独立一行**（较昨日/上周/上月同期 ±x%，完整不省略）；
- *   自然周期同期窗口、两侧 ≥35% 覆盖、14d/70d 隐藏窗口补拉与网页 `POWER.cmpSource` 同口径；
+ * - 同期比较：「区间用电」tile 内**独立一行**（`今日 2.98 度 · 较昨日同期 +7.0%`；不可比时弱提示
+ *   「同期数据不足」，加载中不提示）；自然周期同期窗口、采样有效性守卫（最短窗口/首末点/断档/用电下限）、
+ *   14d/70d 隐藏窗口补拉（70d 按 30 天分片）与网页 `POWER.cmpSource` 同口径；
  * - 充值后趋势可读：区间内 `Δq>0.5` 的充值跳变 → 绘图值扣除累计充值（连续下降）、充值竖虚线、
  *   标题「· 已折算充值」、图例「充值 +N 度（已折算）」；y 轴按折算范围，**真实剩余**仍在图例/游标；
  * - 慢频房（13/16 号楼）：固定「日更」标记；30d 真实变化点 slowStats；估算「参考」；
@@ -200,6 +204,9 @@ fun PowerScreen(
     var histories by remember { mutableStateOf(initialHistories.toMap()) }
     // 同期比较的隐藏取数窗口（14d/70d；与网页 cmpSource 同口径，不进区间按钮）
     var compareExtraHistories by remember { mutableStateOf<Map<String, List<PowerPoint>>>(emptyMap()) }
+    // 比较补拉状态：加载中不显示「同期数据不足」（避免闪烁）；取数完成（成功或失败）后才允许提示。
+    var compareLoading by remember { mutableStateOf(false) }
+    var compareFetchedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     // 主数据（当前值 + 当前档历史）已加载完成到哪一档：比较补拉等它完成后再发起，不抢首屏/切档请求。
     var loadedRange by remember { mutableStateOf<PowerRange?>(null) }
     val initialBuilding = remember { PowerRooms.buildingOf(PowerRooms.normalizeSel(initialSelectedRv)) }
@@ -241,6 +248,8 @@ fun PowerScreen(
             row = null
             histories = emptyMap()
             compareExtraHistories = emptyMap()
+            compareFetchedKeys = emptySet()
+            compareLoading = false
             loadedRange = null
             cursorIndex = null
             slowRoom = false
@@ -351,19 +360,39 @@ fun PowerScreen(
         PowerCompareLogic.compare(range, compareHistory, clock())
     }
 
-    // 隐藏窗口按需补拉（14d/70d）：等主数据完成、失败静默（徽标隐藏）、并发由仓储互斥 + 5min 缓存去重。
+    // 隐藏窗口按需补拉（14d/70d）：等主数据完成、失败静默（不打扰主流程）、并发由仓储互斥 + 5min 缓存去重。
     LaunchedEffect(sel, compareSource.key, range, loadedRange, refreshToken, phase, skipLoad) {
-        val hidden = compareSource.hiddenRange ?: return@LaunchedEffect
-        if (skipLoad || phase != PowerPhase.READY || sel.isBlank() || session == null) return@LaunchedEffect
+        val hidden = compareSource.hiddenRange
+        if (hidden == null) {
+            compareLoading = false
+            return@LaunchedEffect
+        }
+        if (skipLoad || phase != PowerPhase.READY || sel.isBlank() || session == null) {
+            compareLoading = false
+            return@LaunchedEffect
+        }
         // 当前档位历史还没加载完 → 让路给主请求（回填后 loadedRange 变化会再触发一次）。
-        if (loadedRange != range) return@LaunchedEffect
+        if (loadedRange != range) {
+            compareLoading = false
+            return@LaunchedEffect
+        }
         val force = refreshToken > 0
-        if (!force && compareExtraHistories.containsKey(hidden.key)) return@LaunchedEffect
-        when (val result = repository.loadCompareHistory(sel, hidden, force)) {
-            is PowerHistoryWindowResult.Success ->
-                compareExtraHistories = compareExtraHistories + (hidden.key to result.points)
+        if (!force && compareExtraHistories.containsKey(hidden.key)) {
+            compareLoading = false
+            compareFetchedKeys = compareFetchedKeys + hidden.key
+            return@LaunchedEffect
+        }
+        compareLoading = true
+        try {
+            when (val result = repository.loadCompareHistory(sel, hidden, force)) {
+                is PowerHistoryWindowResult.Success ->
+                    compareExtraHistories = compareExtraHistories + (hidden.key to result.points)
 
-            is PowerHistoryWindowResult.Failure -> Unit // 比较徽标隐藏，不打扰主流程
+                is PowerHistoryWindowResult.Failure -> Unit // 不打扰主流程；取数结束后按「同期数据不足」提示
+            }
+        } finally {
+            compareFetchedKeys = compareFetchedKeys + hidden.key
+            compareLoading = false
         }
     }
 
@@ -373,6 +402,15 @@ fun PowerScreen(
     val history7 = histories[PowerRange.D7].orEmpty()
     val history30 = histories[PowerRange.D30].orEmpty()
     val selectedHistory = histories[range].orEmpty()
+
+    // 取数已完成（含隐藏窗口补拉）、当前档已有采样但仍不可比 → 显示「同期数据不足」弱提示；
+    // 补拉在途 / 当前档主数据尚未加载完时不显示（避免闪烁）。
+    val compareSourceReady = compareSource.hiddenRange?.let { it.key in compareFetchedKeys } ?: true
+    val compareHint = !compareResult.available &&
+        !compareLoading &&
+        compareSourceReady &&
+        loadedRange == range &&
+        selectedHistory.size >= 2
 
     val estimate = remember(rowValue, history24, history7, history30, slowRoom) {
         if (slowRoom) {
@@ -425,6 +463,8 @@ fun PowerScreen(
         row = null
         histories = emptyMap()
         compareExtraHistories = emptyMap()
+        compareFetchedKeys = emptySet()
+        compareLoading = false
         loadedRange = null
         cursorIndex = null
         slowRoom = false
@@ -493,6 +533,7 @@ fun PowerScreen(
                     historyError = historyError,
                     visibleRanges = visibleRanges,
                     compare = compareResult,
+                    compareHint = compareHint,
                     onCompareDetail = { showCompareDetail = true },
                     onRangeChange = { range = it },
                     onCursor = { cursorIndex = it },
@@ -667,6 +708,7 @@ private fun ReadyContent(
     historyError: String?,
     visibleRanges: List<PowerRange>,
     compare: PowerCompareResult?,
+    compareHint: Boolean,
     onCompareDetail: () -> Unit,
     onRangeChange: (PowerRange) -> Unit,
     onCursor: (Int?) -> Unit,
@@ -710,6 +752,7 @@ private fun ReadyContent(
             tiles = tiles,
             bill = rangeStatsForBill,
             compare = compare,
+            compareHint = compareHint,
             onCompareClick = onCompareDetail,
             onTileClick = { tile ->
                 if (tile.clickable) onLowClick()
@@ -1059,6 +1102,7 @@ private fun TilesSection(
     tiles: List<PowerTile>,
     bill: com.furina.classtools.data.power.BillInfo,
     compare: PowerCompareResult?,
+    compareHint: Boolean,
     onCompareClick: () -> Unit,
     onTileClick: (PowerTile) -> Unit,
 ) {
@@ -1071,6 +1115,7 @@ private fun TilesSection(
                         modifier = Modifier.weight(1f),
                         // 网页把「较昨日/上周/上月同期」放在「区间用电」tile 内（#pwUseTile）独立一行
                         compare = if (tile.key == TILE_KEY_USE) compare else null,
+                        compareHint = if (tile.key == TILE_KEY_USE) compareHint else false,
                         onCompareClick = onCompareClick,
                         onClick = { onTileClick(tile) },
                     )
@@ -1088,6 +1133,7 @@ private fun Tile(
     modifier: Modifier,
     onClick: () -> Unit,
     compare: PowerCompareResult? = null,
+    compareHint: Boolean = false,
     onCompareClick: () -> Unit = {},
 ) {
     val accent = if (tile.highlight) MaterialTheme.colorScheme.primary
@@ -1164,11 +1210,28 @@ private fun Tile(
                     delta < -0.05 -> "↓"
                     else -> "→"
                 }
+                val basis = availableCompare.basisText.orEmpty()
+                val muted = MaterialTheme.colorScheme.onSurfaceVariant
+                val line = buildAnnotatedString {
+                    // 基准（今日/本周/本月已用度数）用次要色弱化，百分比保留涨跌色/箭头。
+                    if (basis.isNotBlank()) {
+                        withStyle(SpanStyle(color = muted)) {
+                            append(basis)
+                            append(" · ")
+                        }
+                    }
+                    withStyle(SpanStyle(color = tone)) {
+                        append(availableCompare.label)
+                        append(" ")
+                        append(PowerCompareLogic.formatPercent(delta))
+                        append(" ")
+                        append(arrow)
+                    }
+                }
                 Text(
                     // 独立一行、允许换行完整显示（对齐网页 `.pw-cmp`：white-space:normal，不再挤单行省略副标）
-                    text = "$arrow ${availableCompare.label} ${PowerCompareLogic.formatPercent(delta)}",
+                    text = line,
                     style = MaterialTheme.typography.labelSmall,
-                    color = tone,
                     modifier = Modifier
                         .padding(top = 2.dp)
                         .fillMaxWidth()
@@ -1180,10 +1243,27 @@ private fun Tile(
                                 delta < -0.05 -> "下降"
                                 else -> "持平"
                             }
-                            contentDescription = "${availableCompare.label} $direction ${
-                                PowerCompareLogic.formatPercent(kotlin.math.abs(delta))
-                            }，点击查看说明"
+                            contentDescription = buildString {
+                                if (basis.isNotBlank()) {
+                                    append(basis)
+                                    append("，")
+                                }
+                                append(availableCompare.label)
+                                append(" ")
+                                append(direction)
+                                append(" ")
+                                append(PowerCompareLogic.formatPercent(kotlin.math.abs(delta)))
+                                append("，点击查看说明")
+                            }
                         },
+                )
+            } else if (compareHint) {
+                // 取数完成但仍不可比：保留「同期数据不足」弱提示，不再整行静默消失（加载中由调用方屏蔽）。
+                Text(
+                    text = PowerCompareLogic.HINT_INSUFFICIENT,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
         }

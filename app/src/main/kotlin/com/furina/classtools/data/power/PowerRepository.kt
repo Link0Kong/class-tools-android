@@ -36,7 +36,10 @@ interface PowerRepository {
     /**
      * 加载「比较取数」的隐藏窗口（14d/70d；对齐网页 `POWER.cmpSource`，不出现在区间按钮里）。
      *
-     * 默认实现返回失败：预览/测试 fake 不需要该能力；生产实现按 5 min 缓存 + 失败回退旧缓存。
+     * 生产实现：取数窗口 >30 天时按 30 天切片请求并拼接去重（70d → 3 片），
+     * 5 min 缓存 + 失败回退旧缓存。
+     *
+     * 默认实现返回失败：预览/测试 fake 不需要该能力。
      */
     suspend fun loadCompareHistory(
         rv: String,
@@ -137,18 +140,37 @@ class DefaultPowerRepository(
             if (!force && cached != null && now - cached.savedAt < historyTtlMs) {
                 return PowerHistoryWindowResult.Success(cached.value, range, fromCache = true)
             }
-            val path = historyPath(room, Instant.ofEpochMilli(now - range.windowMs).toString())
-            return when (val result = api.get(path)) {
-                is ApiResult.Failure -> staleWindowFallback(cached, range, result.error.displayMessage)
-                is ApiResult.Success -> {
-                    val points = parseHistory(json, result.value)
-                    // 空结果不写缓存（防「数据积累中」毒化，与区间历史一致）。
-                    if (points.isNotEmpty()) {
-                        historyCache[key] = Timed(points, now)
-                    }
-                    PowerHistoryWindowResult.Success(points, range, fromCache = false)
+            // 2026-11-29 分片取数：单请求 limit=2000，30 分钟采样 70 天 = 3360 行；整段一次取只会回
+            // 「最早 2000 行」（30 天档「本月」整段丢失的原因）。取数窗口 >30 天时按 30 天切片请求，
+            // 拼接后按半小时刻度去重；24h/7d 各档窗口 ≤30 天，仍是单请求。
+            val from = now - range.windowMs
+            val chunks = historyChunks(from, now)
+            val points = if (chunks.size <= 1) {
+                val path = historyPath(room, Instant.ofEpochMilli(from).toString())
+                when (val result = api.get(path)) {
+                    is ApiResult.Failure -> return staleWindowFallback(cached, range, result.error.displayMessage)
+                    is ApiResult.Success -> parseHistory(json, result.value)
                 }
+            } else {
+                val all = ArrayList<PowerPoint>()
+                for ((start, end) in chunks) {
+                    val path = historyPath(
+                        room = room,
+                        fromIso = Instant.ofEpochMilli(start).toString(),
+                        toIso = Instant.ofEpochMilli(end).toString(),
+                    )
+                    when (val result = api.get(path)) {
+                        is ApiResult.Failure -> return staleWindowFallback(cached, range, result.error.displayMessage)
+                        is ApiResult.Success -> all.addAll(parseHistory(json, result.value))
+                    }
+                }
+                dedupeHalfHour(all)
             }
+            // 空结果不写缓存（防「数据积累中」毒化，与区间历史一致）。
+            if (points.isNotEmpty()) {
+                historyCache[key] = Timed(points, now)
+            }
+            return PowerHistoryWindowResult.Success(points, range, fromCache = false)
         } finally {
             mutex.unlock()
         }
@@ -194,17 +216,67 @@ class DefaultPowerRepository(
     }
 
     /** E23 历史请求路径（区间与隐藏比较窗口共用同一查询口径）。 */
-    private fun historyPath(room: String, cutIso: String): String =
-        "power_history?select=ts,quantity" +
-            "&roomverify=eq.${encode(room)}" +
-            "&ts=gte.${encode(cutIso)}" +
-            "&order=ts.asc&limit=2000"
+    private fun historyPath(room: String, cutIso: String): String = historyPath(room, cutIso, null)
+
+    /** 分片请求路径：`ts=gte.<片起>&ts=lt.<片止>`（半开区间，片与片不重叠）。 */
+    private fun historyPath(room: String, fromIso: String, toIso: String?): String =
+        buildString {
+            append("power_history?select=ts,quantity")
+            append("&roomverify=eq.${encode(room)}")
+            append("&ts=gte.${encode(fromIso)}")
+            if (toIso != null) append("&ts=lt.${encode(toIso)}")
+            append("&order=ts.asc&limit=2000")
+        }
 
     companion object {
         const val ROW_TTL_MS: Long = 2L * 60 * 1000
         const val HISTORY_TTL_MS: Long = 5L * 60 * 1000
 
+        /** 长窗口分片大小：30 天（30 分钟采样每片 ≤1440 行，低于单请求 limit=2000）。 */
+        const val HISTORY_CHUNK_MS: Long = 30L * 24 * 3600 * 1000
+
+        private const val SLOT_OFFSET_MS: Long = 8L * 3600 * 1000
+        private const val HOUR_MS: Long = 3_600_000L
+
         private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+        /**
+         * 按 [HISTORY_CHUNK_MS] 切分 `[from, to)`；窗口 ≤30 天返回 1 片（保持单请求）。
+         * 70 天 → 3 片（30+30+10 天），与网页 `POWER.fetchHist` 同口径。
+         */
+        fun historyChunks(fromMillis: Long, toMillis: Long): List<Pair<Long, Long>> {
+            if (toMillis <= fromMillis) return emptyList()
+            val out = ArrayList<Pair<Long, Long>>()
+            var start = fromMillis
+            while (start < toMillis) {
+                val end = minOf(start + HISTORY_CHUNK_MS, toMillis)
+                out.add(start to end)
+                start = end
+            }
+            return out
+        }
+
+        /** 北京时间（+08:00）半小时刻度（与网页 `POWER.normHist` 的 `slotOf` 同口径）。 */
+        fun halfHourSlot(tMillis: Long): Long {
+            val local = tMillis + SLOT_OFFSET_MS
+            val hourStart = Math.floorDiv(local, HOUR_MS) * HOUR_MS
+            val slotMinutes = Math.round((local - hourStart) / 60_000.0 / 30.0) * 30
+            return hourStart + slotMinutes * 60_000L - SLOT_OFFSET_MS
+        }
+
+        /** 按半小时刻度去重：同一刻度只保留离刻度最近的采样（距离相同时保留先出现的）。 */
+        fun dedupeHalfHour(points: List<PowerPoint>): List<PowerPoint> {
+            val slots = LinkedHashMap<Long, PowerPoint>()
+            for (point in points) {
+                if (!point.q.isFinite()) continue
+                val slot = halfHourSlot(point.t)
+                val old = slots[slot]
+                if (old == null || kotlin.math.abs(point.t - slot) < kotlin.math.abs(old.t - slot)) {
+                    slots[slot] = point
+                }
+            }
+            return slots.values.sortedBy { it.t }
+        }
 
         fun cacheKey(rv: String, range: PowerRange): String = "$rv|${range.key}"
 

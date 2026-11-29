@@ -16,7 +16,7 @@
 | `data/vote/VoteRepository.kt` | `VoteRepository` 接口 + `DefaultVoteRepository`（list/detail/create/submit/manage；`VoteRpcBody` 请求体构造；`VoteParser` 响应解析；`VoteErrors` reason/ApiError 映射；列表/详情内存缓存 TTL 15s + 失败降级） |
 | `data/member/ClassLeagueRepository.kt` | `LeagueMember(seat,name)`（无 sid）、`ClassLeagueResult`、`ClassLeagueRepository` + `DefaultClassLeagueRepository`（`rpc/class_league`，TTL 6h，失败降级缓存；`parseLeague` 纯函数容错） |
 | `data/member/MemberCategories.kt` | `MemberCategory`（班委/团员/全班）、`MemberEntry(seat,name,badge)`（**无 sid**）、`MemberCategoryCounts`、`MemberCategoryBuilder`（判定/过滤/计数/搜索） |
-| `features/power/PowerCompareLogic.kt` | 自然周期窗口、真实采样覆盖（≥35%）、窗口内用电（真实下降和、不插值）、比较结果（百分比/文案/不可比原因）、`showRange`/`normRange`（13/16 隐藏 24h） |
+| `features/power/PowerCompareLogic.kt` | 自然周期窗口（30d 月末钳位）、有效性守卫（最短窗口/首末贴合/断档容忍/最小用电）、窗口内用电（真实下降和、不插值）、比较结果（基准/百分比/文案/不可比原因）、`showRange`/`normRange`（13/16 隐藏 24h） |
 | `test/.../data/vote/VoteLogicTest.kt` | 24 用例 |
 | `test/.../data/vote/VoteRepositoryTest.kt` | 19 用例（假 `HttpTransport`，不真请求） |
 | `test/.../data/member/ClassLeagueRepositoryTest.kt` + `MemberCategoryBuilderTest` | 15 用例 |
@@ -157,17 +157,23 @@ class DefaultClassLeagueRepository(api, currentSid = { null }, clock, json, ttlM
 data class PowerCompareWindow(label, start, end)              // [start,end)
 data class PowerCompareResult(range, available, label, percent, currentUse, previousUse,
                               currentWindow, previousWindow, currentCoverage, previousCoverage,
-                              reason, title) { val badgeText: String? }
+                              reason, title, basisText) { val badgeText: String? }
 
 object PowerCompareLogic {
-    const val MIN_COVERAGE = 0.35
     const val MIN_DELTA = 0.005
+    const val MIN_CURRENT_USAGE = 0.05                        // 本期最小用电
+    const val MIN_PREVIOUS_USAGE = 0.10                       // 上一周期最小用电
+    const val GAP_TOL_MIN_MS = 3_600_000
+    const val HINT_INSUFFICIENT = "同期数据不足"
+    fun minSpanMs(range): Long                                 // 24h 2h / 7d 12h / 30d 48h
+    fun gapTol(source): Long                                   // max(1h, 3×中位采样间隔)
+    fun windowOk(points, window, range, source): Boolean       // 最短窗口 + 首末贴合 + 断档
     fun windows(range, nowMillis, zone): Pair<PowerCompareWindow, PowerCompareWindow>
-    fun coverage(points, window): Double
     fun usageIn(points, window): Double?                       // 真实下降和（忽略上升/噪声），不插值
     fun pointsIn(points, window): List<PowerPoint>
     fun compare(range, history, nowMillis, zone): PowerCompareResult
     fun compareAll(history, nowMillis, zone): Map<PowerRange, PowerCompareResult>
+    fun comparisonText(result): String                         // 今日 2.98 度 · 较昨日同期 +7%
     fun formatPercent(value): String                            // +12.3% / -4.5% / 0%
     fun windowTitle(current, previous, zone): String
     // 13/16 隐藏 24h
@@ -178,13 +184,14 @@ object PowerCompareLogic {
 }
 ```
 
-### 口径
-- **窗口**：24h = 今日 00:00–现在 vs 昨日 00:00–昨日同一时刻；7d = 本周一 00:00–现在 vs 上周一 00:00–上周同一时刻；30d = 本月 1 日 00:00–现在 vs 上月 1 日 00:00–上月同一日同时刻；
-- **覆盖**：窗口内真实采样跨度 / 窗口时长（样本 <2 → 0）；**两侧都 ≥35% 才可比较**；
-- **用电**：窗口内相邻真实采样下降之和（`<-0.005` 才计；上升=充值/异常跳过）；首样本晚于窗口起点时**不插值补算**缺失段；
-- **不可比较**（`available=false`，UI 隐藏徽标）：当前覆盖不足→「数据积累中」；上一周期覆盖不足→「上一周期数据不足」；上一周期无有效下降→「上一周期无有效用电数据」；
-- **13/16 号楼**（`PowerStats.SLOW_BUILDINGS` 同口径）：隐藏 24h 档；`normRange` 把非法 24h 归到 7 天；切换宿舍时由 UI 调用（不覆盖用户显式选择）；
-- 现网 power_history 约 6 天，故上周/上月比较通常不可用，数据积累后自动出现（不硬凑）。
+### 口径（2026-11-29 v2，五端见 `web/tools/tests/power_compare_spec.md`）
+- **窗口**：24h = 今日 00:00–现在 vs 昨日 00:00–昨日同一时刻；7d = 本周一 00:00–现在 vs 上周一 00:00–上周同一时刻；30d = 本月 1 日 00:00–现在 vs 上月 1 日 00:00–上月同一日同时刻（月末钳到月末）；
+- **有效性**（替代旧「两侧覆盖 ≥35%」）：窗口长度 ≥ 最短窗口；两侧各 ≥2 个采样；首点距起点、末点距终点、相邻采样间隔均 ≤ `gapTol = max(1h, 3×中位采样间隔)`（中位数取整档取数窗口，慢频房日更 ≈72h、实时房 30min → 1.5h）；本期用电 ≥0.05 度、上一周期 ≥0.10 度；
+- **用电**：窗口内相邻真实采样下降之和（`<-0.005` 才计；上升=充值/异常跳过）；首样本晚于窗口起点时不插值补算；
+- **不可比较**（`available=false`）：UI 显示「同期数据不足」弱提示（加载中不显示），不再整行消失；
+- **展示**：徽标自带基准——`今日 2.98 度 · 较昨日同期 +7%`（7d=本周、30d=本月），基准弱化、百分比保留涨跌色；
+- **30 天档取数**：`PowerRepository.loadCompareHistory` 对 70 天窗口按 30 天分片请求（`ts=gte/lt`，每片 ≤1440 行），拼接后按半小时刻度去重；历史保留期 75 天（2026-11-29 起）；
+- **13/16 号楼**（`PowerStats.SLOW_BUILDINGS` 同口径）：隐藏 24h 档；`normRange` 把非法 24h 归到 7 天；切换宿舍时由 UI 调用（不覆盖用户显式选择）。
 
 ---
 

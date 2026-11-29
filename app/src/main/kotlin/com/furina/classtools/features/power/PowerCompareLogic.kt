@@ -39,10 +39,12 @@ data class PowerCompareSource(
 /**
  * 自然周期同期比较结果（电费 tile 徽标用）。
  *
- * - [available]=false 时 UI 隐藏徽标（历史不足/无有效用电，不硬凑）；
+ * - [available]=false 时 UI 显示「同期数据不足」弱提示（历史不足/无有效用电，不硬凑）；
  * - [percent] 为「当前周期用电 vs 上一周期用电」的变化百分比（正=用电更多）；
  * - [label] 固定「较昨日同期 / 较上周同期 / 较上月同期」；
- * - [title] 说明两侧时段（如「今日 00:00–21:00 vs 昨日 00:00–21:00」）。
+ * - [basisText] 自带比较基准，如「今日 2.98 度」（消除 tile 滚动窗口与自然周期口径的误读）；
+ * - [title] 说明两侧时段（如「今日 00:00–21:00 vs 昨日 00:00–21:00」）；
+ * - [currentCoverage]/[previousCoverage] 仅保留真实采样跨度诊断，**不再参与有效性判定**。
  */
 data class PowerCompareResult(
     val range: PowerRange,
@@ -57,6 +59,7 @@ data class PowerCompareResult(
     val previousCoverage: Double = 0.0,
     val reason: String? = null,
     val title: String = "",
+    val basisText: String? = null,
 ) {
     /** 徽标文案：`+12.3%` / `-4.5%`；不可比较时 null。 */
     val badgeText: String?
@@ -64,14 +67,17 @@ data class PowerCompareResult(
 }
 
 /**
- * 电费「自然周期同期比较」纯逻辑（对齐 `web/AGENTS.md §34` 与网页电费实现）。
+ * 电费「自然周期同期比较」纯逻辑（五端口径见 `web/tools/tests/power_compare_spec.md` v2）。
  *
  * 口径：
  * - 24h：今日 00:00–现在 vs 昨日 00:00–昨日同一时刻；
  * - 7d：本周一 00:00–现在 vs 上周一 00:00–上周同一时刻；
  * - 30d：本月 1 日 00:00–现在 vs 上月 1 日 00:00–上月同一日同时刻（月末无同日按月末）；
- * - 只有**两侧真实采样覆盖均 ≥ 窗口 35%** 且**两侧有效用电均 >0.01 度**才显示比较；
- *   用电 = 窗口内真实采样下降和（**不插值**，忽略充值上升/噪声与异常扣减），与网页 `deriveRange` 同口径；
+ * - 有效性（2026-11-29 起替代旧「两侧覆盖 ≥35%」判定）：最短窗口 + 两侧 ≥2 点 +
+ *   首末点贴合窗口边界 + 窗口内无超过 gapTol 的断档 + 用电下限；
+ * - `gapTol = max(1h, 3 × 中位采样间隔)`，中位数取该档**整个取数窗口**：
+ *   实时房 30min → 1.5h（同步中断 2h 即隐藏）；慢频房日更 → ≈72h（日更点不误判断采）；
+ * - 用电 = 窗口内真实采样下降和（**不插值**，忽略充值上升/噪声与异常扣减），与网页 `deriveRange` 同口径；
  * - 取数窗口与网页 `POWER.cmpSource` 同口径（见 [compareSource]：隐藏 14d/70d 按需补拉）；
  * - 现网 power_history 只有约 6 天 → 上周/上月比较通常不可用，数据积累后自动出现（不硬凑）。
  *
@@ -79,14 +85,22 @@ data class PowerCompareResult(
  */
 object PowerCompareLogic {
 
-    /** 两侧真实采样覆盖要求：≥窗口时长 35%。 */
-    const val MIN_COVERAGE: Double = 0.35
-
     /** 相邻采样下降超过该值才算有效用电（与 web/mp `CH` 同口径，忽略噪声）。 */
     const val MIN_DELTA: Double = 0.005
 
-    /** 一个周期内的有效用电下限（对齐网页 `naturalCompare`：`drop > 0.01` 才比较）。 */
-    const val MIN_USAGE: Double = 0.01
+    /** 本期（当前周期）最小有效用电：`cur.drop ≥ 0.05` 度。 */
+    const val MIN_CURRENT_USAGE: Double = 0.05
+
+    /** 上一周期最小有效用电：`prev.drop ≥ 0.10` 度。 */
+    const val MIN_PREVIOUS_USAGE: Double = 0.10
+
+    /** 断档容忍下限：`gapTol = max(1h, 3×中位采样间隔)`。 */
+    const val GAP_TOL_MIN_MS: Long = 3_600_000L
+
+    /** 取数完成但仍不可比时的弱提示（网页 `cmpHint` 同文案）。 */
+    const val HINT_INSUFFICIENT: String = "同期数据不足"
+
+    private const val HOUR_MS = 3_600_000L
 
     private val HH_MM = DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA)
     private val MM_DD_HH_MM = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
@@ -204,11 +218,62 @@ object PowerCompareLogic {
         )
     }
 
-    /** 窗口内真实采样覆盖比例：`(last-first)/窗口时长`（0..1；样本 <2 → 0）。 */
-    fun coverage(points: List<PowerPoint>, window: PowerCompareWindow): Double {
-        val inside = pointsIn(points, window)
-        if (inside.size < 2) return 0.0
-        val span = (inside.last().t - inside.first().t).toDouble()
+    /** 各档最短窗口（窗口太短不硬比）：24h ≥ 2h、7d ≥ 12h、30d ≥ 48h。 */
+    fun minSpanMs(range: PowerRange): Long = when (range) {
+        PowerRange.H24 -> 2 * HOUR_MS
+        PowerRange.D7 -> 12 * HOUR_MS
+        PowerRange.D30 -> 48 * HOUR_MS
+    }
+
+    /**
+     * 采样断档容忍（网页 `POWER.cmpGapTol` 同口径）：`max(1h, 3 × 中位采样间隔)`。
+     *
+     * 中位数取该档**整个取数窗口**：24h 档传 7d 源数据；7d 档传 14d/30d；30d 档传 70d。
+     * 慢频房（日更）中位间隔约 24h → gapTol ≈ 72h；实时房 30min → 1.5h。
+     */
+    fun gapTol(source: List<PowerPoint>): Long {
+        val sorted = source.filter { it.q.isFinite() }.sortedBy { it.t }
+        if (sorted.size < 2) return GAP_TOL_MIN_MS
+        val gaps = ArrayList<Long>(sorted.size - 1)
+        for (index in 1 until sorted.size) {
+            val gap = sorted[index].t - sorted[index - 1].t
+            if (gap > 0) gaps.add(gap)
+        }
+        if (gaps.isEmpty()) return GAP_TOL_MIN_MS
+        gaps.sort()
+        // 与网页 `POWER.cmpGapTol` 一致：偶数个间隔取上中位（gaps[floor(n/2)]）。
+        val median = gaps[gaps.size / 2]
+        return maxOf(GAP_TOL_MIN_MS, 3 * median)
+    }
+
+    /**
+     * 窗口有效性（网页 `POWER.cmpWindowOk` 同口径，替代旧「窗口内首末跨度 ≥35%」判定）：
+     * 窗口时长 ≥ 档位下限、窗口内 ≥2 个采样、首点贴窗口起点、末点贴窗口终点、
+     * 窗口内相邻采样间隔均 ≤ [gapTol]。
+     *
+     * [points] 必须是 [pointsIn] 的结果（时间升序且已落在窗口 [start,end] 内）。
+     */
+    fun windowOk(
+        points: List<PowerPoint>,
+        window: PowerCompareWindow,
+        range: PowerRange,
+        source: List<PowerPoint>,
+    ): Boolean {
+        if (points.size < 2) return false
+        if (window.durationMillis < minSpanMs(range)) return false
+        val tol = gapTol(source)
+        if (points.first().t - window.start > tol) return false
+        if (window.end - points.last().t > tol) return false
+        for (index in 1 until points.size) {
+            if (points[index].t - points[index - 1].t > tol) return false
+        }
+        return true
+    }
+
+    /** 窗口内真实采样跨度比例（仅写入结果字段留档，**不再**用于有效性判定；样本 <2 → 0）。 */
+    private fun spanCoverage(points: List<PowerPoint>, window: PowerCompareWindow): Double {
+        if (points.size < 2) return 0.0
+        val span = (points.last().t - points.first().t).toDouble()
         val duration = window.durationMillis.toDouble()
         if (duration <= 0.0) return 0.0
         return (span / duration).coerceIn(0.0, 1.0)
@@ -246,6 +311,9 @@ object PowerCompareLogic {
 
     /**
      * 计算某档的自然周期同期比较；不可比较时返回 `available=false` + 中文 [PowerCompareResult.reason]。
+     *
+     * 有效性按五端 v2 规格：先看两侧窗口是否成立（最短窗口/采样点/首末点贴合/断档），
+     * 再看用电下限（本期 ≥0.05、上一周期 ≥0.10 度）。旧 35% 跨度判定不再参与。
      */
     fun compare(
         range: PowerRange,
@@ -254,16 +322,22 @@ object PowerCompareLogic {
         zone: ZoneId = ZoneId.systemDefault(),
     ): PowerCompareResult {
         val (currentWindow, previousWindow) = windows(range, nowMillis, zone)
-        val currentCoverage = coverage(history, currentWindow)
-        val previousCoverage = coverage(history, previousWindow)
-        val currentUse = usageIn(history, currentWindow)
-        val previousUse = usageIn(history, previousWindow)
+        val currentPoints = pointsIn(history, currentWindow)
+        val previousPoints = pointsIn(history, previousWindow)
+        val currentCoverage = spanCoverage(currentPoints, currentWindow)
+        val previousCoverage = spanCoverage(previousPoints, previousWindow)
+        val currentUse = usageIn(currentPoints, currentWindow)
+        val previousUse = usageIn(previousPoints, previousWindow)
+        val currentOk = windowOk(currentPoints, currentWindow, range, history)
+        val previousOk = windowOk(previousPoints, previousWindow, range, history)
         val label = when (range) {
             PowerRange.H24 -> "较昨日同期"
             PowerRange.D7 -> "较上周同期"
             PowerRange.D30 -> "较上月同期"
         }
         val title = windowTitle(currentWindow, previousWindow, zone)
+        // 徽标自带基准（今日/本周/本月已用度数），避免与 tile 的滚动窗口数值混读。
+        val basisText = currentUse?.let { "${currentWindow.label} ${PowerStats.fmtQ(it)} 度" }
         val unavailable = { reason: String ->
             PowerCompareResult(
                 range = range,
@@ -277,18 +351,19 @@ object PowerCompareLogic {
                 previousCoverage = previousCoverage,
                 reason = reason,
                 title = title,
+                basisText = basisText,
             )
         }
-        if (currentUse == null || currentCoverage < MIN_COVERAGE) {
+        if (currentUse == null || !currentOk) {
             return unavailable("数据积累中")
         }
-        if (currentUse <= MIN_USAGE) {
+        if (currentUse < MIN_CURRENT_USAGE) {
             return unavailable("当前周期无有效用电数据")
         }
-        if (previousUse == null || previousCoverage < MIN_COVERAGE) {
+        if (previousUse == null || !previousOk) {
             return unavailable("上一周期数据不足")
         }
-        if (previousUse <= MIN_USAGE) {
+        if (previousUse < MIN_PREVIOUS_USAGE) {
             return unavailable("上一周期无有效用电数据")
         }
         val percent = (currentUse - previousUse) / previousUse * 100.0
@@ -305,7 +380,19 @@ object PowerCompareLogic {
             currentCoverage = currentCoverage,
             previousCoverage = previousCoverage,
             title = title,
+            basisText = basisText,
         )
+    }
+
+    /**
+     * 徽标整行文案：`今日 2.98 度 · 较昨日同期 +7.0%`（安卓百分比保留 1 位小数）。
+     * 不可比较（或缺少百分比/基准）时返回 null。
+     */
+    fun comparisonText(result: PowerCompareResult): String? {
+        if (!result.available) return null
+        val percent = result.percent ?: return null
+        val basis = result.basisText ?: return null
+        return "$basis · ${result.label} ${formatPercent(percent)}"
     }
 
     /** 三档一次算完（UI 切档用；结果只依赖 history/now）。 */
@@ -354,6 +441,6 @@ object PowerCompareLogic {
         return "${window.label} $startText–$endText"
     }
 
-    /** 覆盖不足时 UI 可展示的原因映射（未来可扩展）。 */
+    /** 不可比较时 UI 可展示的中文原因（页面弱提示固定用 [HINT_INSUFFICIENT]）。 */
     fun unavailableHint(result: PowerCompareResult): String = result.reason.orEmpty()
 }
