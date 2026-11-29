@@ -296,7 +296,7 @@ fun HomeScreen(
     val hazeState = rememberHazeState()
     val density = LocalDensity.current
     val stickyProgress = ctStickyHeaderProgress(scrollState.value.toFloat(), density.density)
-    var cardRefresh by remember(session.sid) { mutableIntStateOf(0) }
+    var cardRefresh by rememberSaveable(session.sid, session.issuedAt) { mutableIntStateOf(0) }
     val contextCourse = remember(ttPlan, timetableState, currentTime, today, zone) {
         homeCourseContext(ttPlan, timetableState, currentTime, today, zone)
     }
@@ -307,6 +307,7 @@ fun HomeScreen(
                 PullToRefreshBox(
                     isRefreshing = loads.isRefreshing,
                     onRefresh = {
+                        if (nowMillis == null) liveTime = System.currentTimeMillis()
                         cardRefresh++
                         loads.refresh()
                     },

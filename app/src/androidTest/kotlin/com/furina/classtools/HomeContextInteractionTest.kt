@@ -5,6 +5,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -47,7 +49,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 
-/** Render and exercise the same Composables with no external network or real user data. */
+/** Exercise the workbench on a dedicated emulator with test data and an optional loopback service. */
 class HomeContextInteractionTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app = instrumentation.targetContext.applicationContext as ClassToolsApp
@@ -270,6 +272,7 @@ class HomeContextInteractionTest {
     }
 
     @Test fun actualHostReturnsFromTomorrowAndRestoresWorkbench() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("homeBackendReview") == "yes")
         assumeTrue(app.resources.configuration.fontScale < 1.5f)
         val container = app.container
         val oldSession = runBlocking { container.sessionStore.state.first { it != SessionState.Loading } }
@@ -287,7 +290,7 @@ class HomeContextInteractionTest {
             container.timetableRepository.savePersonal(TtSnapshot(
                 listOf(Course(tomorrowName, "", "测试楼", TtCalendar.dayIndex(tomorrow), 1, 2)), termStart.toString(),
             ))
-            container.appSettings.changeHomeContent(account) { HomeContentPreferences(english = false, onlineContent = false, motion = false) }
+            container.appSettings.changeHomeContent(account) { HomeContentPreferences(english = false, motion = false) }
         }
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -425,7 +428,11 @@ class HomeContextInteractionTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("homeBackendReview") == "yes")
         val now = System.currentTimeMillis()
         val emptyCache = File.createTempFile("home-content-review-", ".json", app.cacheDir)
+        val store = app.container.appSettings
+        val account = testSession.navigationAccount
+        val previous = runBlocking { store.homeContent(account).first().preferences }
         try {
+            runBlocking { store.changeHomeContent(account) { HomeContentPreferences(motion = false) } }
             val repository = HomeContextRepository(BuildConfig.HOME_CONTEXT_BASE_URL, emptyCache, allowLoopback = true)
             val result = requireNotNull(runBlocking { repository.content(now) }) {
                 "Expected a fresh reviewed batch from the loopback service"
@@ -445,8 +452,73 @@ class HomeContextInteractionTest {
             assertEquals(units, types["INTERACTION"])
             assertEquals(items.size, items.map { it.id }.toSet().size)
             assertTrue(emptyCache.length() > 0)
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        ClassToolsTheme(darkTheme = false) {
+                            CompositionLocalProvider(LocalAppSettingsStore provides store, LocalHomeContextSource provides repository) {
+                                HomeScreen(session = testSession, onOpenTool = {})
+                            }
+                        }
+                    }
+                }
+                val displayed = node(phraseLabel).text
+                assertTrue(items.any { it.text == displayed })
+            }
+            checkPhraseCadence(result)
         } finally {
+            runBlocking { store.changeHomeContent(account) { previous } }
             emptyCache.delete()
+        }
+    }
+
+    private fun checkPhraseCadence(batch: HomePhraseBatch) {
+        val opening = Instant.parse(batch.generatedAt).toEpochMilli() / 600_000L * 600_000L
+        val clock = mutableLongStateOf(opening + 60_000L)
+        val active = mutableStateOf(true)
+        val requests = AtomicInteger()
+        val source = object : HomeContextSource {
+            override suspend fun weather(regionId: String, now: Long): HomeWeather? = null
+            override suspend fun content(now: Long): HomePhraseBatch {
+                requests.incrementAndGet()
+                return batch.copy(generatedAt = Instant.ofEpochMilli(opening).toString(),
+                    expiresAt = Instant.ofEpochMilli(opening + 30 * 60_000L).toString())
+            }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    ClassToolsTheme(darkTheme = false) {
+                        CompositionLocalProvider(LocalAppSettingsStore provides app.container.appSettings,
+                            LocalHomeContextSource provides source) {
+                            HomeScreen(session = testSession, onOpenTool = {}, nowMillis = clock.longValue,
+                                isPageActive = active.value, isHomeEntered = active.value)
+                        }
+                    }
+                }
+            }
+            val first = node(phraseLabel).text
+            scenario.onActivity {
+                active.value = false
+                clock.longValue = opening + 9 * 60_000L
+            }
+            device.waitForIdle()
+            scenario.onActivity { active.value = true }
+            device.waitForIdle()
+            assertEquals(first, node(phraseLabel).text)
+            assertEquals(1, requests.get())
+
+            scenario.onActivity { clock.longValue = opening + 10 * 60_000L }
+            assertTrue(device.wait(Until.gone(By.text(first)), 5000))
+            val automatic = node(phraseLabel).text
+            assertEquals(2, requests.get())
+
+            val x = device.displayWidth / 2
+            val y = device.displayHeight / 3
+            assertTrue(device.swipe(x, y, x, y + device.displayHeight / 3, 32))
+            assertTrue(device.wait(Until.gone(By.text(automatic)), 5000))
+            assertNotEquals(automatic, node(phraseLabel).text)
+            assertEquals(3, requests.get())
         }
     }
 

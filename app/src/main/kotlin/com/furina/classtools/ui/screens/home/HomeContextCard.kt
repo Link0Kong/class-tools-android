@@ -16,10 +16,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -42,6 +44,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.furina.classtools.ClassToolsApp
 import com.furina.classtools.data.session.Session
 import com.furina.classtools.data.settings.HomeContentSettings
 import com.furina.classtools.data.settings.LocalAppSettingsStore
@@ -73,6 +76,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
+
+private const val HOME_PHRASE_ROTATION_MS = 10 * 60_000L
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun HomeContextCard(
@@ -109,43 +115,44 @@ internal fun HomeContextCard(
     }
     val context = HomeCardTime.at(now, zone)
     val scopeKey = session.issuedAt
+    val app = LocalContext.current.applicationContext as? ClassToolsApp
+    val openings = remember(app) { app?.openedAt ?: flowOf(1L) }
+    val openedAt by openings.collectAsStateWithLifecycle(initialValue = app?.openedAt?.value ?: 1L)
+    val rotationSlot = now / HOME_PHRASE_ROTATION_MS
     var content by remember(account, scopeKey) { mutableStateOf<HomePhraseBatch?>(null) }
     var selected by remember(account, scopeKey) { mutableStateOf<HomePhrase?>(null) }
-    var lastPick by remember(account, scopeKey) { mutableStateOf<String?>(null) }
+    var selectedId by rememberSaveable(account, scopeKey) { mutableStateOf<String?>(null) }
+    var lastOpening by rememberSaveable(account, scopeKey) { mutableLongStateOf(-1L) }
+    var lastRotationSlot by rememberSaveable(account, scopeKey) { mutableLongStateOf(-1L) }
+    var lastManualRefresh by rememberSaveable(account, scopeKey) { mutableIntStateOf(-1) }
     var memorySeen by remember(account, scopeKey) { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var onScreen by remember { mutableStateOf(false) }
     val latestContext by rememberUpdatedState(context)
     val latestHistory by rememberUpdatedState(settings?.seen.orEmpty() + memorySeen)
     val latestNow by rememberUpdatedState(now)
 
-    var batchRefresh by remember(account, scopeKey) { mutableIntStateOf(0) }
-    LaunchedEffect(account, scopeKey, source, entered, active, settings != null, refresh, batchRefresh,
-        preferences.funContent, preferences.onlineContent, preferences.english) {
-        if (!entered || !active || settings == null || !preferences.funContent || !preferences.onlineContent) {
-            selected = null
-            content = null
+    val contentEnabled = settings != null && preferences.funContent && preferences.onlineContent
+    LaunchedEffect(account, scopeKey, source, entered, active, contentEnabled, refresh, rotationSlot, openedAt) {
+        if (!entered || !active || !contentEnabled || openedAt <= 0 || source == null) return@LaunchedEffect
+        if (lastOpening == openedAt && lastRotationSlot == rotationSlot && lastManualRefresh == refresh) {
+            if (selected == null && selectedId != null) {
+                val cached = source.cachedContent(latestNow)
+                content = cached
+                selected = cached?.card?.items?.firstOrNull { it.id == selectedId }?.phrase()
+            }
             return@LaunchedEffect
         }
-        val batch = source?.content(latestNow)?.takeIf { it.validAt(latestNow) }
+        val batch = source.content(latestNow)?.takeIf { it.validAt(latestNow) }
+        lastOpening = openedAt
+        lastRotationSlot = rotationSlot
+        lastManualRefresh = refresh
+        if (batch == null && content?.validAt(latestNow) == true) return@LaunchedEffect
         val history = latestHistory
-        val previous = lastPick ?: history.maxByOrNull { it.value }?.key
-        val seed = (account.hashCode() * 31 + latestNow.hashCode()) * 31 + refresh + batchRefresh
+        val previous = selectedId ?: history.maxByOrNull { it.value }?.key
+        val seed = (account.hashCode() * 31 + latestNow.hashCode()) * 31 + refresh
         content = batch
         selected = batch?.card?.pick(preferences.english, history, latestNow, previous, seed)?.phrase()
-        selected?.let { lastPick = it.id }
-    }
-
-    LaunchedEffect(active, source, content, refresh, batchRefresh, preferences.funContent, preferences.onlineContent) {
-        if (!active || source == null || !preferences.funContent || !preferences.onlineContent) return@LaunchedEffect
-        val expires = instantOrNull(content?.expiresAt)?.toEpochMilli()
-        val remaining = expires?.minus(latestNow) ?: Long.MAX_VALUE
-        val wait = if (content?.card?.items.isNullOrEmpty()) minOf(remaining, 60_000L) else remaining
-        delay(wait.coerceAtLeast(1_000L))
-        if (remaining <= wait) {
-            selected = null
-            content = null
-        }
-        batchRefresh++
+        selected?.let { selectedId = it.id }
     }
     val sections = content?.card?.show
     val phrase = selected.takeIf { preferences.funContent && preferences.onlineContent && content?.validAt(now) == true }
