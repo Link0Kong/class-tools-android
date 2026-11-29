@@ -1,16 +1,20 @@
 package com.furina.classtools.ui.screens.home
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -42,6 +46,7 @@ import com.furina.classtools.data.settings.HomeContentSettings
 import com.furina.classtools.data.settings.LocalAppSettingsStore
 import com.furina.classtools.features.home.HOME_RECENT_LIMIT
 import com.furina.classtools.features.home.HOME_WEATHER_FRESH_MS
+import com.furina.classtools.features.home.HomeAtmosphere
 import com.furina.classtools.features.home.HomeContentPreferences
 import com.furina.classtools.features.home.HomePhrase
 import com.furina.classtools.features.home.HomePhraseBatch
@@ -57,6 +62,7 @@ import com.furina.classtools.features.home.selectHomePhrase
 import com.furina.classtools.features.home.localHomePhrases
 import com.furina.classtools.ui.components.CtCard
 import com.furina.classtools.ui.navigation.navigationAccount
+import com.furina.classtools.ui.theme.LocalCtDarkTheme
 import com.furina.classtools.ui.theme.CtSpace
 import com.furina.classtools.ui.theme.CtText
 import java.net.URI
@@ -84,23 +90,23 @@ internal fun HomeContextCard(
     val account = session.navigationAccount
     val store = LocalAppSettingsStore.current
     val settingsFlow = remember(store, account) { store?.homeContent(account) ?: flowOf(HomeContentSettings()) }
-    val settings by settingsFlow.collectAsStateWithLifecycle(initialValue = null)
+    val settings by key(settingsFlow) { settingsFlow.collectAsStateWithLifecycle(initialValue = null) }
     val preferences = settings?.preferences ?: HomeContentPreferences()
     val source = LocalHomeContextSource.current
     val region = rememberHomeRegion(preferences.regionId)
     val regionId = region?.id
-    var weather by remember(source, regionId) { mutableStateOf(regionId?.let { source?.cachedWeather(it, now) }) }
-    LaunchedEffect(source, regionId, active, settings != null, now / 60_000) {
+    var weather by remember(source, regionId, account, session.issuedAt) { mutableStateOf(regionId?.let { source?.cachedWeather(it, now) }) }
+    LaunchedEffect(source, regionId, account, session.issuedAt, active, settings != null, now / 60_000) {
         if (source != null && regionId != null && active && settings != null) {
             weather = source.weather(regionId, now)
         }
     }
     val facts = weather?.takeIf { regionId != null && it.validFor(regionId, now) }
-    LaunchedEffect(facts?.validTime, regionId, active) {
+    LaunchedEffect(facts, regionId, account, session.issuedAt, active) {
         val expires = instantOrNull(facts?.validTime)?.toEpochMilli()?.plus(HOME_WEATHER_FRESH_MS) ?: return@LaunchedEffect
         if (active && expires > now) {
             delay(expires - now)
-            weather = null
+            if (weather == facts) weather = null
         }
     }
     val context = HomePhraseContext.at(now, zone, facts?.topicAt(now), course.topic, facts?.important == true,
@@ -153,74 +159,86 @@ internal fun HomeContextCard(
     }
 
     val scene = if (preferences.funContent && sections?.atmosphere != false) homeAtmosphere(facts, now, context.time) else null
-    val response = rememberHomeAtmosphereResponse(scene, account, scopeKey, active, preferences.motion && !reduceMotion)
+    val motion = preferences.motion && !reduceMotion
+    val response = rememberHomeAtmosphereResponse(
+        scene, account, scopeKey, active, motion && facts?.important != true &&
+            scene != HomeAtmosphere.HEAVY_RAIN,
+        regionId, facts, sections, context.date, LocalCtDarkTheme.current,
+    )
     val greeting = HomeWorkbenchLogic.greeting(Instant.ofEpochMilli(now).atZone(zone).hour)
     val name = session.name.trim()
-    if (sections != null && !sections.phrase && !sections.date && !sections.greeting &&
-        !sections.weather && !sections.atmosphere) return
+    val hasText = sections == null || sections.date || sections.greeting || phrase != null
+    val showWeather = sections?.weather != false && facts != null && region != null
+    if (!hasText && !showWeather && scene == null) return
 
     CtCard(modifier = Modifier.testTag("home_context_card").semantics { testTagsAsResourceId = true }) {
-        Column(verticalArrangement = Arrangement.spacedBy(CtSpace.xs)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(CtSpace.xs),
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(CtSpace.xs)) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(CtSpace.sm),
-                        verticalArrangement = Arrangement.spacedBy(CtSpace.xxs),
-                    ) {
-                        if (sections?.date != false) Text(HomeWorkbenchLogic.dateText(context.date), style = CtText.label,
-                            color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.testTag("home_context_date"))
-                        if (sections?.greeting != false) Text(if (name.isEmpty()) greeting else "$greeting，$name", style = CtText.label,
-                            color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("home_context_greeting"))
-                    }
-                    if (phrase != null) {
-                        Text(phrase.text,
-                            modifier = Modifier.testTag("home_context_phrase").onGloballyPositioned {
-                                onScreen = it.boundsInWindow().height > 0f
-                            },
-                            style = if (phrase.cardSize == "extraLarge" ||
-                                (channel == null && phrase.translation != null && preferences.onlineContent &&
-                                    content?.englishTypography == "extraLarge")
-                            ) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface)
-                        phrase.translation?.takeIf { it.isNotBlank() }?.let { translation ->
-                            Text(translation, style = CtText.caption, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("home_context_translation"))
+        Column {
+            Column(verticalArrangement = Arrangement.spacedBy(CtSpace.xs)) {
+                if (hasText || scene != null) Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(CtSpace.xs),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(CtSpace.xs)) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(CtSpace.sm),
+                            verticalArrangement = Arrangement.spacedBy(CtSpace.xxs),
+                        ) {
+                            if (sections?.date != false) Text(HomeWorkbenchLogic.dateText(context.date), style = CtText.label,
+                                color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.testTag("home_context_date"))
+                            if (sections?.greeting != false) Text(if (name.isEmpty()) greeting else "$greeting，$name", style = CtText.label,
+                                color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("home_context_greeting"))
                         }
-                        phrase.credit?.let { credit ->
-                            val color = MaterialTheme.colorScheme.onSurfaceVariant
-                            val url = homeCreditUrl(phrase.sourceUrl)
-                            val label = if (url == null) AnnotatedString(credit) else buildAnnotatedString {
-                                val style = TextLinkStyles(style = SpanStyle(color = color, textDecoration = TextDecoration.Underline))
-                                withLink(LinkAnnotation.Url(url, style)) { append(credit) }
+                        if (phrase != null) {
+                            Text(phrase.text,
+                                modifier = Modifier.testTag("home_context_phrase").onGloballyPositioned {
+                                    onScreen = it.boundsInWindow().height > 0f
+                                },
+                                style = if (phrase.cardSize == "extraLarge" ||
+                                    (channel == null && phrase.translation != null && preferences.onlineContent &&
+                                        content?.englishTypography == "extraLarge")
+                                ) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onSurface)
+                            phrase.translation?.takeIf { it.isNotBlank() }?.let { translation ->
+                                Text(translation, style = CtText.caption, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("home_context_translation"))
                             }
-                            Text(label, style = CtText.caption, color = color, modifier = Modifier.testTag("home_context_source"))
+                            phrase.credit?.let { credit ->
+                                val color = MaterialTheme.colorScheme.onSurfaceVariant
+                                val url = homeCreditUrl(phrase.sourceUrl)
+                                val label = if (url == null) AnnotatedString(credit) else buildAnnotatedString {
+                                    val style = TextLinkStyles(style = SpanStyle(color = color, textDecoration = TextDecoration.Underline))
+                                    withLink(LinkAnnotation.Url(url, style)) { append(credit) }
+                                }
+                                Text(label, style = CtText.caption, color = color, modifier = Modifier.testTag("home_context_source"))
+                            }
                         }
                     }
+                    if (scene != null && response != null) {
+                        key(response) { HomeAtmosphereIcon(scene, response) }
+                    }
                 }
-                if (scene != null && response != null) {
-                    HomeAtmosphereIcon(scene, response)
+                if (sections?.weather != false && facts != null && region != null) {
+                    if (phrase != null) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    val temperature = facts.temperatureC?.let { it.roundToInt().toString() + " ℃" }
+                    val time = instantOrNull(facts.validTime)?.atZone(weatherZone)?.format(weatherTime)
+                    Text(listOfNotNull(region.label, facts.conditionText, temperature, time).joinToString(" · "),
+                        style = if (facts.important) CtText.body else CtText.label,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("home_context_weather"))
+                    val creditColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    val credit = remember(facts.attributions, creditColor) { weatherCredit(facts.attributions, creditColor) }
+                    Text(credit, style = CtText.caption, color = creditColor)
                 }
             }
-            if (sections?.weather != false && facts != null && region != null) {
-                if (phrase != null) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                val temperature = facts.temperatureC?.let { it.roundToInt().toString() + " ℃" }
-                val time = instantOrNull(facts.validTime)?.atZone(weatherZone)?.format(weatherTime)
-                Text(listOfNotNull(region.label, facts.conditionText, temperature, time).joinToString(" · "),
-                    style = if (facts.important) CtText.body else CtText.label,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.testTag("home_context_weather"))
-                val creditColor = MaterialTheme.colorScheme.onSurfaceVariant
-                val credit = remember(facts.attributions, creditColor) { weatherCredit(facts.attributions, creditColor) }
-                Text(credit, style = CtText.caption, color = creditColor)
-            }
-            if (response?.showFeedback == true && scene != null) {
-                Text(scene.feedback, style = CtText.caption, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("home_context_feedback").semantics { liveRegion = LiveRegionMode.Polite })
+            if (scene != null && response != null) key(response, motion) {
+                Box(if (motion) Modifier.animateContentSize() else Modifier) {
+                    if (response.showFeedback) {
+                        Text(scene.feedback, style = CtText.caption, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = CtSpace.xs).testTag("home_context_feedback").semantics { liveRegion = LiveRegionMode.Polite })
+                    }
+                }
             }
         }
     }
@@ -249,9 +267,10 @@ private fun weatherCredit(attributions: List<String>, color: Color): AnnotatedSt
 private fun rememberHomeRegion(id: String?): HomeRegion? {
     if (id == null || id == HomeRegion.minhou.id) return HomeRegion.minhou
     val assets = LocalContext.current.assets
-    val selected by produceState<HomeRegion?>(null, assets, id) {
-        value = null
-        value = withContext(Dispatchers.IO) { loadHomeRegions(assets).firstOrNull { it.id == id } ?: HomeRegion.minhou }
+    val selected by key(assets, id) {
+        produceState<HomeRegion?>(null) {
+            value = withContext(Dispatchers.IO) { loadHomeRegions(assets).firstOrNull { it.id == id } ?: HomeRegion.minhou }
+        }
     }
     return selected?.takeIf { it.id == id || it.id == HomeRegion.minhou.id }
 }

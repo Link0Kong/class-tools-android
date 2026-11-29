@@ -19,6 +19,10 @@ import com.furina.classtools.features.home.validHomeSource
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Rule
@@ -32,6 +36,28 @@ class HomeContextLogicTest {
     private fun at(hour: Int, minute: Int = 0): Long = date.atTime(hour, minute).atZone(zone).toInstant().toEpochMilli()
     private fun iso(time: Long) = Instant.ofEpochMilli(time).toString()
     private val preferences = HomeContentPreferences()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun atmosphereFeedbackIgnoresRepeatedClicksAndExpiresWithoutMotion() = runTest {
+        val response = HomeAtmosphereResponse(active = true)
+        response.trigger()
+        launch { response.play(motion = false) }
+        runCurrent()
+        assertTrue(response.showFeedback)
+        advanceTimeBy(1500)
+        repeat(10) { response.trigger() }
+        assertEquals(1, response.tap)
+        assertEquals(0f, response.progress.value, 0f)
+        advanceTimeBy(700)
+        runCurrent()
+        assertFalse(response.showFeedback)
+        response.trigger()
+        assertEquals(2, response.tap)
+        assertTrue(response.showFeedback)
+        val inactive = HomeAtmosphereResponse(active = false)
+        inactive.trigger()
+        assertFalse(inactive.showFeedback)
+    }
 
     @Test fun catalogueHasStableUniqueIdsAndCompleteTranslations() {
         assertEquals(57, localHomePhrases.size)
@@ -81,7 +107,14 @@ class HomeContextLogicTest {
         assertEquals(HomeAtmosphere.NIGHT, homeAtmosphere(sunny, at(17, 21), HomeTopic.DAY))
         assertEquals(HomeAtmosphere.NIGHT, homeAtmosphere(sunny.copy(conditionCode = 150), at(17, 21), HomeTopic.DAY))
         assertEquals(HomeAtmosphere.RAIN, homeAtmosphere(sunny.copy(conditionCode = 350), at(21), HomeTopic.DUSK))
-        assertNull(homeAtmosphere(sunny.copy(conditionCode = 104), at(17), HomeTopic.DAY))
+        assertEquals(HomeAtmosphere.OVERCAST, homeAtmosphere(sunny.copy(conditionCode = 104), at(17), HomeTopic.DAY))
+        assertEquals(HomeAtmosphere.PARTLY_CLOUDY, homeAtmosphere(sunny.copy(conditionCode = 103), at(17), HomeTopic.DAY))
+        assertEquals(HomeAtmosphere.CLOUD, homeAtmosphere(sunny.copy(conditionCode = 153), at(17, 21), HomeTopic.DAY))
+        assertEquals(HomeAtmosphere.STORM, homeAtmosphere(sunny.copy(conditionCode = 302), at(21), HomeTopic.NIGHT))
+        assertEquals(HomeAtmosphere.HEAVY_RAIN, homeAtmosphere(sunny.copy(conditionCode = 307), at(21), HomeTopic.NIGHT))
+        assertEquals(HomeAtmosphere.SNOW, homeAtmosphere(sunny.copy(conditionCode = 457), at(21), HomeTopic.NIGHT))
+        assertEquals(HomeAtmosphere.FOG, homeAtmosphere(sunny.copy(conditionCode = 501), at(17), HomeTopic.DAY))
+        assertNull(homeAtmosphere(sunny.copy(conditionCode = 507), at(21), HomeTopic.NIGHT))
         assertNull(homeAtmosphere(null, at(17), HomeTopic.DAY))
         assertEquals(HomeAtmosphere.NIGHT, homeAtmosphere(null, at(21), HomeTopic.DUSK))
     }

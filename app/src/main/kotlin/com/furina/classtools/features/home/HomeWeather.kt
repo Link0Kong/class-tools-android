@@ -90,22 +90,29 @@ internal data class HomeWeather(
     }
 }
 
-internal enum class HomeAtmosphere { RAIN, SUN, NIGHT }
+internal enum class HomeAtmosphere { RAIN, SUN, NIGHT, PARTLY_CLOUDY, CLOUD, OVERCAST, FOG, SNOW, STORM, HEAVY_RAIN }
 
 internal fun homeAtmosphere(weather: HomeWeather?, now: Long, time: HomeTopic): HomeAtmosphere? {
     val code = weather?.conditionCode ?: 0
-    if (code in 300..318 || code == 350 || code == 351 || code == 399) return HomeAtmosphere.RAIN
-    if (weather?.important == true) return null
-    val night = time == HomeTopic.DUSK || time == HomeTopic.NIGHT
-    if (code in 150..153) return HomeAtmosphere.NIGHT
-    if (weather?.conditionCode == 100) {
-        return when (weather.daylightTopic(now)) {
-            HomeTopic.CLEAR_DAY -> HomeAtmosphere.SUN
-            HomeTopic.CLEAR_NIGHT -> HomeAtmosphere.NIGHT
-            else -> if (night) HomeAtmosphere.NIGHT else HomeAtmosphere.SUN
-        }
+    val night = when (weather?.daylightTopic(now)) {
+        HomeTopic.CLEAR_DAY -> false
+        HomeTopic.CLEAR_NIGHT -> true
+        else -> time == HomeTopic.DUSK || time == HomeTopic.NIGHT
     }
-    return HomeAtmosphere.NIGHT.takeIf { night }
+    return when {
+        code in 302..304 -> HomeAtmosphere.STORM
+        (weather?.important == true && code in 300..318) || code == 351 -> HomeAtmosphere.HEAVY_RAIN
+        code in 300..318 || code == 350 || code == 399 -> HomeAtmosphere.RAIN
+        code in 400..410 || code in 456..457 || code == 499 -> HomeAtmosphere.SNOW
+        code in 500..501 || code in 509..510 || code in 514..515 -> HomeAtmosphere.FOG
+        weather?.important == true -> null
+        code == 104 || code == 154 -> HomeAtmosphere.OVERCAST
+        code in 151..153 || (code in 101..103 && night) -> HomeAtmosphere.CLOUD
+        code in 101..103 -> HomeAtmosphere.PARTLY_CLOUDY
+        code == 100 && !night -> HomeAtmosphere.SUN
+        code == 150 || night -> HomeAtmosphere.NIGHT
+        else -> null
+    }
 }
 
 @Serializable

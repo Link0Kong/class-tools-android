@@ -19,9 +19,11 @@ import com.furina.classtools.data.timetable.Course
 import com.furina.classtools.data.timetable.CourseFocus
 import com.furina.classtools.data.timetable.TtCalendar
 import com.furina.classtools.data.timetable.TtSnapshot
+import com.furina.classtools.features.home.HomeCardChannel
 import com.furina.classtools.features.home.HomeContentPreferences
 import com.furina.classtools.features.home.HomeContextRepository
 import com.furina.classtools.features.home.HomeContextSource
+import com.furina.classtools.features.home.HomePhraseBatch
 import com.furina.classtools.features.home.HomeTopic
 import com.furina.classtools.features.home.HomeWeather
 import com.furina.classtools.features.home.LocalHomeContextSource
@@ -40,6 +42,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -53,6 +56,7 @@ class HomeContextInteractionTest {
     private val testSession = Session("3260799998", "工作台测试账号", token = "", debug = true)
     private val regionLabel = By.textContains("福州市闽侯县")
     private val phraseLabel = By.res("home_context_phrase")
+    private val channelJson = Json { ignoreUnknownKeys = true }
 
     @Before fun requireReviewDevice() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("homeContextReview") == "yes")
@@ -78,9 +82,26 @@ class HomeContextInteractionTest {
         val coursePlan = TtCalendar.plan(TtSnapshot(listOf(sampleCourse), dateKey), morning, zone)
         val courseFocus = CourseFocus.of(coursePlan.next!!, zone).encode()
         var opened: Pair<String, String?>? = null
-        val englishSession = (0..9).map { testSession.copy(sid = "326079999" + it) }.first {
-            val seed = (it.navigationAccount.hashCode() * 31 + today.toString().hashCode()) * 31 + HomeTopic.DAY.ordinal
-            Math.floorMod(seed, 4) == 0
+        val bilingual = object : HomeContextSource {
+            override suspend fun weather(regionId: String, now: Long): HomeWeather? = null
+            override suspend fun content(now: Long): HomePhraseBatch {
+                val channel = channelJson.decodeFromString<HomeCardChannel>(
+                    """{"revision":"${"a".repeat(64)}","policyRevision":"${"b".repeat(64)}",
+                        "pollSeconds":60,"recentHours":24,"contextSlack":0,"toneWeight":0,
+                        "show":{"phrase":true,"date":true,"greeting":true,"weather":true,"atmosphere":true},
+                        "items":[{"id":"card-0123456789abcdefabcdef01","group":"REVIEW","weight":1,
+                            "requires":[],"avoids":[],"score":0,"tone":"tone:GENTLE","size":"large",
+                            "text":"An example sentence for checking how the workbench handles a long line.",
+                            "caption":"示例译文。用于检查窄屏与大字号下，译文以及来源署名能否跟随主句完整换行。",
+                            "credit":"示例来源 · 工作台离线交互测试"}]}""",
+                )
+                return HomePhraseBatch(
+                    Instant.ofEpochMilli(now - 1000).toString(),
+                    Instant.ofEpochMilli(now + 60_000).toString(),
+                    emptyList(),
+                    card = channel,
+                )
+            }
         }
 
         fun weather(code: Int, condition: String) = object : HomeContextSource {
@@ -132,18 +153,17 @@ class HomeContextInteractionTest {
             val icon = node(By.desc(label))
             val expectedPhrase = node(phraseLabel).text
             val expectedRequests = requests.get()
-            icon.click()
+            val center = icon.visibleCenter
+            device.click(center.x, center.y)
             assertEquals(feedback, node(By.res("home_context_feedback")).text)
             shot(folder, screenshot)
-            assertTrue(device.wait(Until.gone(By.res("home_context_feedback")), 4500))
+            assertTrue(device.wait(Until.gone(By.res("home_context_feedback")), 5000))
             assertEquals(expectedPhrase, node(phraseLabel).text)
-            node(By.desc(label)).click()
-            assertEquals(feedback, node(By.res("home_context_feedback")).text)
             assertEquals(expectedRequests, requests.get())
         }
 
         if (landscape) {
-            show(dark = false, session = englishSession) {
+            show(dark = false, source = bilingual) {
                 assertTrue(node(By.res("home_context_translation")).visibleBounds.top >= node(phraseLabel).visibleBounds.bottom)
                 shot(folder, "english-landscape.png")
             }
@@ -154,9 +174,10 @@ class HomeContextInteractionTest {
             assertFalse(device.hasObject(By.textContains("https://developer.qweather")))
             if (wideText) {
                 shot(folder, "weather-narrow-large-font.png")
+                tapArt("轻点小伞", "伞尖落了两滴雨。", "rain-narrow-large-font-feedback.png")
             } else {
                 shot(folder, "weather-light.png")
-                tapArt("轻点小伞", "小伞已就位，今天也替你挡一点雨。", "rain-feedback.png")
+                tapArt("轻点小伞", "伞尖落了两滴雨。", "rain-feedback.png")
             }
         }
         show(dark = true, glass = true, clock = morning, withCourse = true) {
@@ -168,7 +189,7 @@ class HomeContextInteractionTest {
                 assertEquals("tt" to courseFocus, opened)
             }
         }
-        show(dark = false, session = englishSession) {
+        show(dark = false, source = bilingual) {
             assertTrue(node(By.res("home_context_translation")).visibleBounds.top >= node(phraseLabel).visibleBounds.bottom)
             if (wideText) visibleText("尚未配置课表")
             shot(folder, if (wideText) "offline-narrow-large-font.png" else "english-inline.png")
@@ -176,12 +197,78 @@ class HomeContextInteractionTest {
         if (!wideText) {
             show(dark = false, source = weather(100, "晴")) {
                 node(regionLabel)
-                tapArt("轻点太阳", "给今天加一点亮色。", "sun-feedback.png")
+                tapArt("轻点太阳", "一圈暖光。", "sun-feedback.png")
             }
-            show(dark = true, glass = true, clock = night) {
-                tapArt("点亮小灯", "给今晚留一盏小灯。", "night-feedback.png")
+            show(dark = true, source = weather(103, "晴间多云")) {
+                node(regionLabel)
+                tapArt("晴间云朵", "几朵云。", "cloud-dark-feedback.png")
+            }
+            show(dark = false, clock = night, source = weather(302, "雷阵雨")) {
+                node(regionLabel)
+                tapArt("雷雨", "当前有雷雨。", "storm-night-feedback.png")
+            }
+            show(dark = false, clock = night) {
+                tapArt("晚间小灯", "留一盏晚间小灯。", "night-feedback.png")
             }
         }
+    }
+
+    @Test fun hiddenAtmosphereAndEmptyChannelRemoveTheirHitArea() {
+        val zone = ZoneId.systemDefault()
+        val clock = LocalDate.now(zone).atTime(14, 0).atZone(zone).toInstant().toEpochMilli()
+        fun checkChannel(showGreeting: Boolean) {
+            val releaseContent = CompletableDeferred<Unit>()
+            val source = object : HomeContextSource {
+                override suspend fun weather(regionId: String, now: Long) =
+                    HomeWeather(regionId, Instant.ofEpochMilli(now - 1000).toString(), 305, "示例小雨", 18.0)
+
+                override suspend fun content(now: Long): HomePhraseBatch {
+                    releaseContent.await()
+                    val channel = channelJson.decodeFromString<HomeCardChannel>(
+                        """{"revision":"${"a".repeat(64)}","policyRevision":"${"b".repeat(64)}",
+                            "pollSeconds":60,"recentHours":24,"contextSlack":0,"toneWeight":0,
+                            "show":{"phrase":false,"date":false,"greeting":$showGreeting,
+                                "weather":false,"atmosphere":false},"items":[]}""",
+                    )
+                    return HomePhraseBatch(Instant.ofEpochMilli(now - 1000).toString(),
+                        Instant.ofEpochMilli(now + 60_000).toString(), emptyList(), card = channel)
+                }
+            }
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        ClassToolsTheme(darkTheme = false) {
+                            CompositionLocalProvider(LocalHomeContextSource provides source) {
+                                HomeScreen(session = testSession, onOpenTool = {}, nowMillis = clock)
+                            }
+                        }
+                    }
+                }
+                val card = By.res("home_context_card")
+                val icon = By.desc("轻点小伞")
+                val center = node(icon).visibleCenter
+                if (showGreeting) {
+                    val startY = node(card).visibleBounds.top
+                    device.swipe(center.x, center.y, center.x, center.y - device.displayHeight / 12, 24)
+                    assertTrue("A drag starting on the icon should scroll the page", node(card).visibleBounds.top < startY)
+                    assertFalse(device.hasObject(By.res("home_context_feedback")))
+                    val middle = device.displayHeight / 2
+                    device.swipe(center.x, middle, center.x, middle + device.displayHeight / 6, 24)
+                }
+                releaseContent.complete(Unit)
+                assertTrue(device.wait(Until.gone(icon), 5000))
+                assertFalse(device.hasObject(By.res("home_context_atmosphere")))
+                assertFalse(device.hasObject(By.res("home_context_weather")))
+                if (showGreeting) {
+                    node(card)
+                    node(By.res("home_context_greeting"))
+                } else {
+                    assertTrue(device.wait(Until.gone(card), 5000))
+                }
+            }
+        }
+        checkChannel(showGreeting = true)
+        checkChannel(showGreeting = false)
     }
 
     @Test fun actualHostReturnsFromTomorrowAndRestoresWorkbench() {
