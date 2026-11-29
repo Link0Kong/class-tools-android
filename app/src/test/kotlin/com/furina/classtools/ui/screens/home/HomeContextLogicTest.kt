@@ -157,7 +157,7 @@ class HomeContextLogicTest {
         val transport = HttpTransport { request ->
             assertTrue(request.headers.isEmpty())
             requests += request.url
-            if (request.url.endsWith("/content/v1")) ApiResponse(503)
+            if (request.url.endsWith("/content/v1?view=period")) ApiResponse(503)
             else ApiResponse(200, response)
         }
         val repo = HomeContextRepository("https://fixture.invalid", files.newFolder().resolve("phrases.json"), transport)
@@ -171,9 +171,26 @@ class HomeContextLogicTest {
         assertNull(repo.cachedWeather("minhou", now + 15 * 60_000))
         assertNull(repo.content(now))
         assertNull(repo.content(now + 60_000))
-        assertEquals(1, requests.count { it.endsWith("/content/v1") })
+        assertEquals(1, requests.count { it.endsWith("/content/v1?view=period") })
         assertTrue(validHomeSource("https://lsc.cornell.edu/how-to-study/"))
         assertFalse(validHomeSource("https://lsc.cornell.edu.other.invalid/"))
         assertFalse(validHomeSource("https://example.invalid@lsc.cornell.edu/"))
+    }
+
+    @Test fun nextHalfHourBypassesThrottleAndReplacesCachedText() = runTest {
+        fun slot(start: Long, end: Long, text: String) = ApiResponse(200, """{
+          "generatedAt":"${iso(start)}", "expiresAt":"${iso(end)}", "entries":[],
+          "rotation":{"revision":"${"a".repeat(64)}", "entries":[
+            {"id":"local-test-period","text":"$text","topic":"GENERAL","tone":"GENTLE","kind":"FUN"}]}
+        }""")
+        var response = slot(at(9), at(9, 30), "上一批主句")
+        val cache = files.newFolder().resolve("phrases.json")
+        val repository = HomeContextRepository("https://fixture.invalid", cache, HttpTransport { response })
+        assertEquals("上一批主句", repository.content(at(9, 29))?.rotation?.entries?.single()?.text)
+        response = slot(at(9, 30), at(10), "当前批次主句")
+        assertEquals("当前批次主句", repository.content(at(9, 30))?.rotation?.entries?.single()?.text)
+        assertFalse(cache.readText().contains("上一批主句"))
+        assertNull(repository.cachedContent(at(10)))
+        assertFalse(cache.exists())
     }
 }

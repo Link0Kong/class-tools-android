@@ -33,6 +33,12 @@ internal enum class HomeTopic {
 }
 
 @Serializable
+internal enum class HomePhraseKind { ENGLISH_SENTENCE, ENGLISH_QUOTE, POETRY, FUN, INTERACTION, NEWS }
+
+@Serializable
+internal enum class HomeSolar { SUNRISE, SUNSET }
+
+@Serializable
 internal data class HomePhrase(
     val id: String,
     val text: String,
@@ -41,8 +47,12 @@ internal data class HomePhrase(
     val translation: String? = null,
     val sourceTitle: String? = null,
     val sourceUrl: String? = null,
+    val kind: HomePhraseKind? = null,
+    val contexts: List<String> = emptyList(),
+    val generated: Boolean = false,
 ) {
     val online: Boolean get() = topic == HomeTopic.EVERYDAY || topic == HomeTopic.STUDY
+    val credit: String? get() = if (generated) null else sourceTitle ?: if (id.startsWith("local-")) "班级工具站" else null
 }
 
 @Serializable
@@ -56,6 +66,7 @@ internal data class HomeContentPreferences(
 )
 
 internal const val HOME_RECENT_MS = 7L * 24 * 60 * 60 * 1000
+internal const val HOME_CONTENT_PERIOD_MS = 30L * 60 * 1000
 
 internal data class HomePhraseContext(
     val date: LocalDate,
@@ -63,12 +74,19 @@ internal data class HomePhraseContext(
     val weather: HomeTopic?,
     val course: HomeTopic?,
     val importantWeather: Boolean = false,
+    val solar: HomeSolar? = null,
+    val classDay: Boolean = false,
 ) {
     val urgentCourse: Boolean get() = course in setOf(HomeTopic.UPCOMING, HomeTopic.BREAK, HomeTopic.ONGOING)
 
     fun allows(phrase: HomePhrase, preferences: HomeContentPreferences): Boolean {
-        if (!preferences.funContent || phrase.tone != preferences.tone) return false
+        if (!preferences.funContent || (phrase.tone != preferences.tone &&
+                phrase.kind !in setOf(HomePhraseKind.POETRY, HomePhraseKind.ENGLISH_QUOTE, HomePhraseKind.NEWS))
+        ) return false
+        if (phrase.contexts.isNotEmpty() && (importantWeather ||
+                (solar?.name !in phrase.contexts && !(classDay && "CLASS_DAY" in phrase.contexts)))) return false
         return when {
+            phrase.kind == HomePhraseKind.NEWS -> preferences.onlineContent && !urgentCourse && !importantWeather
             phrase.topic == HomeTopic.ENGLISH -> preferences.english && !urgentCourse && !importantWeather
             phrase.online -> preferences.onlineContent && !urgentCourse && !importantWeather
             phrase.topic.isWeather -> !importantWeather && phrase.topic == weather
@@ -78,7 +96,8 @@ internal data class HomePhraseContext(
     }
 
     companion object {
-        fun at(now: Long, zone: ZoneId, weather: HomeTopic?, course: HomeTopic?, importantWeather: Boolean): HomePhraseContext {
+        fun at(now: Long, zone: ZoneId, weather: HomeTopic?, course: HomeTopic?, importantWeather: Boolean,
+               solar: HomeSolar? = null, classDay: Boolean = false): HomePhraseContext {
             val local = Instant.ofEpochMilli(now).atZone(zone)
             val time = when (local.hour) {
                 in 5..8 -> HomeTopic.MORNING
@@ -86,7 +105,7 @@ internal data class HomePhraseContext(
                 in 18..22 -> HomeTopic.DUSK
                 else -> HomeTopic.NIGHT
             }
-            return HomePhraseContext(local.toLocalDate(), time, weather, course, importantWeather)
+            return HomePhraseContext(local.toLocalDate(), time, weather, course, importantWeather, solar, classDay)
         }
     }
 }
@@ -109,9 +128,16 @@ internal fun selectHomePhrase(
     val priority = when {
         context.urgentCourse -> alternatives.filter { it.topic == context.course }
         contextualWeather && !manual -> alternatives.filter { it.topic == context.weather }
-        else -> emptyList()
+        else -> alternatives.filter { context.solar?.name in it.contexts }
     }
     val preferred = priority.ifEmpty {
+        if (alternatives.any { it.kind != null }) {
+            val kinds = HomePhraseKind.entries
+            val kind = kinds[Math.floorMod(now / HOME_CONTENT_PERIOD_MS, kinds.size.toLong()).toInt()]
+            val matching = alternatives.filter { it.kind == kind }.ifEmpty { alternatives }
+            return@ifEmpty matching.filter { it.topic == context.course || it.topic == context.weather ||
+                it.topic == context.time || context.classDay && "CLASS_DAY" in it.contexts }.ifEmpty { matching }
+        }
         val english = alternatives.filter { it.topic == HomeTopic.ENGLISH }
         val others = alternatives.filterNot { it.topic == HomeTopic.ENGLISH }
         if (Math.floorMod(seed, 4) == 0 && english.isNotEmpty()) english else others.ifEmpty { english }

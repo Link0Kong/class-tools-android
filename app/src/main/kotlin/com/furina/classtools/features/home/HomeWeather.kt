@@ -74,6 +74,16 @@ internal data class HomeWeather(
         return if (now >= rise && now < set) HomeTopic.CLEAR_DAY else HomeTopic.CLEAR_NIGHT
     }
 
+    internal fun solarAt(now: Long): HomeSolar? {
+        if (important || daylightTopic(now) == null) return null
+        val near = HOME_CONTENT_PERIOD_MS
+        return when {
+            instantOrNull(sunrise)?.let { kotlin.math.abs(now - it.toEpochMilli()) < near } == true -> HomeSolar.SUNRISE
+            instantOrNull(sunset)?.let { kotlin.math.abs(now - it.toEpochMilli()) < near } == true -> HomeSolar.SUNSET
+            else -> null
+        }
+    }
+
     companion object {
         private val rainCodes = setOf(300, 305, 306, 309, 314, 399)
         private val severeCodes = setOf(301, 302, 303, 304, 307, 308, 310, 311, 312, 313, 315, 316, 317, 318, 402, 403, 410, 507, 508, 514, 515)

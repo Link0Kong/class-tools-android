@@ -38,19 +38,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.furina.classtools.ClassToolsApp
-import com.furina.classtools.data.network.NetJson
 import com.furina.classtools.data.session.Session
 import com.furina.classtools.data.settings.HomeContentSettings
 import com.furina.classtools.data.settings.LocalAppSettingsStore
+import com.furina.classtools.features.home.HOME_CONTENT_PERIOD_MS
 import com.furina.classtools.features.home.HOME_WEATHER_FRESH_MS
 import com.furina.classtools.features.home.HomeContentPreferences
 import com.furina.classtools.features.home.HomePhrase
 import com.furina.classtools.features.home.HomePhraseBatch
 import com.furina.classtools.features.home.HomePhraseContext
 import com.furina.classtools.features.home.HomeRegion
+import com.furina.classtools.features.home.HomeSolar
 import com.furina.classtools.features.home.HomeTopic
 import com.furina.classtools.features.home.LocalHomeContextSource
 import com.furina.classtools.features.home.homeAtmosphere
+import com.furina.classtools.features.home.homeCreditUrl
 import com.furina.classtools.features.home.instantOrNull
 import com.furina.classtools.features.home.loadHomeRegions
 import com.furina.classtools.features.home.selectHomePhrase
@@ -70,9 +72,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-
-@Serializable
 private data class ShownPhrase(
     val phrase: HomePhrase,
     val date: String,
@@ -83,6 +82,9 @@ private data class ShownPhrase(
     val courseOccurrence: Long?,
     val sourceExpiresAt: Long?,
     val openedAt: Long = 0,
+    val period: Long,
+    val solar: HomeSolar?,
+    val classDay: Boolean,
 )
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -135,21 +137,21 @@ internal fun HomeContextCard(
     val rotation = validContent?.rotation
     val candidates = if (rotation == null) validContent?.entries.orEmpty() else emptyList()
     val local = rotation?.entries ?: localHomePhrases
-    val context = HomePhraseContext.at(now, zone, facts?.topicAt(now), course.topic, facts?.important == true)
+    val period = now / HOME_CONTENT_PERIOD_MS
+    val context = HomePhraseContext.at(now, zone, facts?.topicAt(now), course.topic, facts?.important == true,
+        facts?.solarAt(now), !course.cached && course.topic == null && course.next?.dayOffset == 0)
     val date = context.date.toString()
     val scopeKey = session.issuedAt
-    var savedJson by rememberSaveable(account, scopeKey) { mutableStateOf<String?>(null) }
+    var saved by remember(account, scopeKey, period) { mutableStateOf<ShownPhrase?>(null) }
     var recorded by rememberSaveable(account, scopeKey) { mutableStateOf<String?>(null) }
     var memorySeen by remember(account, scopeKey) { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var onScreen by remember { mutableStateOf(false) }
-    val saved = remember(savedJson) {
-        savedJson?.let { runCatching { NetJson.decodeFromString<ShownPhrase>(it) }.getOrNull() }
-    }
     val history = settings?.seen.orEmpty() + memorySeen
-    val seed = (account.hashCode() * 31 + date.hashCode()) * 31 + context.time.ordinal
+    val seed = (account.hashCode() * 31 + date.hashCode()) * 31 + period.toInt()
 
     fun qualifies(item: ShownPhrase): Boolean {
         val phrase = item.phrase
+        if (item.period != period) return false
         if (rotation != null && phrase !in rotation.entries) return false
         if (rotation == null && !phrase.online && phrase !in local) return false
         if (!context.allows(phrase, preferences)) return false
@@ -160,10 +162,10 @@ internal fun HomeContextCard(
 
     fun save(phrase: HomePhrase) {
         val expiry = if (phrase.online) instantOrNull(validContent?.expiresAt)?.toEpochMilli() else null
-        val entry = ShownPhrase(
+        saved = ShownPhrase(
             phrase, date, context.time, regionId, context.weather, course.topic, course.occurrence, expiry, openedAt,
+            period, context.solar, context.classDay,
         )
-        savedJson = NetJson.encodeToString(ShownPhrase.serializer(), entry)
     }
 
     val eligibleSaved = saved?.takeIf(::qualifies)
@@ -172,19 +174,23 @@ internal fun HomeContextCard(
             (it.phrase.topic.isWeather && it.weatherRegion == regionId && readingWeather &&
                 it.date == date && it.time == context.time)
     } == true
-    val provisional = remember(context.time, context.date, preferences, local) {
-        selectHomePhrase(context.copy(weather = null, course = null), preferences.copy(english = false, onlineContent = false),
+    val provisional = remember(context, preferences, local, period) {
+        selectHomePhrase(context, preferences.copy(english = false, onlineContent = false),
             emptyList(), emptyMap(), now, seed, local = local)
     }
 
     LaunchedEffect(active, settings != null, preferences.funContent, preferences.tone, preferences.english,
         preferences.onlineContent, date, context.time, context.weather, context.course, context.importantWeather,
-        regionId, course.occurrence, waitingForMatchingFact, eligibleSaved?.phrase?.id, openedAt, readCachedContent, rotation?.revision) {
+        regionId, course.occurrence, waitingForMatchingFact, eligibleSaved?.phrase?.id, openedAt, readCachedContent,
+        period, context.solar, context.classDay, rotation?.revision) {
         if (!active || settings == null || !preferences.funContent || waitingForMatchingFact ||
             preferences.onlineContent && !readCachedContent) return@LaunchedEffect
         val contextChanged = saved?.let {
             (it.date != date || it.time != context.time) ||
-                (context.urgentCourse && (it.courseTopic != course.topic || it.courseOccurrence != course.occurrence)) ||
+                it.solar != context.solar ||
+                it.classDay != context.classDay ||
+                it.courseTopic != course.topic ||
+                (context.urgentCourse && it.courseOccurrence != course.occurrence) ||
                 (context.weather in setOf(HomeTopic.RAIN, HomeTopic.HEAT, HomeTopic.COOLING) &&
                     (it.weatherTopic != context.weather || it.weatherRegion != regionId))
         } == true
@@ -199,7 +205,7 @@ internal fun HomeContextCard(
     LaunchedEffect(eligibleSaved, visible, store, openedAt) {
         val entry = eligibleSaved ?: return@LaunchedEffect
         val id = entry.phrase.id
-        val record = "$openedAt/$id"
+        val record = "$period/$openedAt/$id"
         if (!visible || entry.openedAt != openedAt || record == recorded) return@LaunchedEffect
         withFrameNanos { }
         memorySeen = (memorySeen + (id to now)).toList().takeLast(96).toMap()
@@ -246,6 +252,15 @@ internal fun HomeContextCard(
                         phrase.translation?.takeIf { it.isNotBlank() }?.let { translation ->
                             Text(translation, style = CtText.caption, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.testTag("home_context_translation"))
+                        }
+                        phrase.credit?.let { credit ->
+                            val color = MaterialTheme.colorScheme.onSurfaceVariant
+                            val url = homeCreditUrl(phrase.sourceUrl)
+                            val label = if (url == null) AnnotatedString(credit) else buildAnnotatedString {
+                                val style = TextLinkStyles(style = SpanStyle(color = color, textDecoration = TextDecoration.Underline))
+                                withLink(LinkAnnotation.Url(url, style)) { append(credit) }
+                            }
+                            Text(label, style = CtText.caption, color = color, modifier = Modifier.testTag("home_context_source"))
                         }
                     }
                 }

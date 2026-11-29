@@ -74,15 +74,18 @@ internal class HomeContextRepository(
 
     override suspend fun cachedContent(now: Long): HomePhraseBatch? = contentRequests.withLock {
         readDisk()
-        batch?.takeIf { it.validAt(now) }
+        currentBatch(now)
     }
 
     override suspend fun content(now: Long): HomePhraseBatch? = contentRequests.withLock {
         readDisk()
-        val current = batch?.takeIf { it.validAt(now) }
-        val url = base?.newBuilder()?.addPathSegments("home-context/content/v1")?.build()?.toString()
+        val current = currentBatch(now)
+        val url = base?.newBuilder()?.addPathSegments("home-context/content/v1")
+            ?.addQueryParameter("view", "period")?.build()?.toString()
             ?: return@withLock current
-        if (lastContentAttempt?.let { now - it in 0 until CONTENT_RETRY_MS } == true) return@withLock current
+        if (lastContentAttempt?.let {
+                it / HOME_CONTENT_PERIOD_MS == now / HOME_CONTENT_PERIOD_MS && now - it in 0 until CONTENT_RETRY_MS
+            } == true) return@withLock current
         val incoming = read(url)?.let(::parseBatch)?.takeIf { it.validAt(now) }
         lastContentAttempt = now
         if (incoming != null && incoming != current &&
@@ -94,9 +97,18 @@ internal class HomeContextRepository(
         current
     }
 
+    private suspend fun currentBatch(now: Long): HomePhraseBatch? {
+        val current = batch ?: return null
+        if (current.validAt(now)) return current
+        batch = null
+        withContext(Dispatchers.IO) { cacheFile.delete() }
+        return null
+    }
+
     private suspend fun readDisk() {
         if (loadedDisk) return
         batch = withContext(Dispatchers.IO) {
+            File(cacheFile.parentFile, cacheFile.name + ".tmp").delete()
             runCatching { cacheFile.takeIf { it.length() in 1..MAX_BODY }?.readText()?.let(::parseBatch) }.getOrNull()
         }
         loadedDisk = true
@@ -124,7 +136,7 @@ internal class HomeContextRepository(
 
     companion object {
         private const val MAX_BODY = 64 * 1024
-        private const val CONTENT_RETRY_MS = 15L * 60 * 1000
+        private const val CONTENT_RETRY_MS = 2L * 60 * 1000
         private val onlineId = Regex("ai-[a-f0-9]{24}")
 
         private fun parseBatch(raw: String): HomePhraseBatch? {
@@ -136,19 +148,26 @@ internal class HomeContextRepository(
                     it.text.any(Char::isISOControl) || it.sourceTitle.isNullOrBlank() || !validHomeSource(it.sourceUrl) }) return null
             if (rotation != null) {
                 val rows = rotation.entries
-                if (!rotation.revision.matches(Regex("[a-f0-9]{64}")) || rows.size > 96 ||
+                if (!rotation.revision.matches(Regex("[a-f0-9]{64}")) || rows.size > 112 ||
                     rows.map { it.id }.distinct().size != rows.size || rows.any {
-                        !it.id.matches(Regex("local-[a-z0-9_-]+|(?:ai|manual)-[a-f0-9]{24}")) ||
+                        !it.id.matches(Regex("local-[a-z0-9_-]+|(?:ai|manual|news)-[a-f0-9]{24}")) ||
                             it.text.isBlank() || it.text.length > 120 || it.text.any(Char::isISOControl) ||
                             (it.topic == HomeTopic.ENGLISH && (it.translation.isNullOrBlank() ||
                                 it.translation.length > 120 || it.translation.any(Char::isISOControl))) ||
-                            (it.online && (it.sourceTitle.isNullOrBlank() || !validHomeSource(it.sourceUrl)))
+                            (it.online && (it.sourceTitle.isNullOrBlank() || !validHomeSource(it.sourceUrl))) ||
+                            (it.kind in setOf(HomePhraseKind.ENGLISH_QUOTE, HomePhraseKind.POETRY, HomePhraseKind.NEWS) &&
+                                it.sourceTitle.isNullOrBlank())
                     }) return pack.copy(rotation = null).takeIf { items.isNotEmpty() }
             }
             return pack
         }
     }
 }
+
+internal fun homeCreditUrl(value: String?): String? = value?.toHttpUrlOrNull()?.takeIf {
+    it.isHttps && it.username.isEmpty() && it.password.isEmpty() && it.port == 443 &&
+        !value.any { character -> character.isWhitespace() || character == '\\' }
+}?.toString()
 
 internal fun validHomeSource(value: String?): Boolean = try {
     val uri = value?.let(::URI)
