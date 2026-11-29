@@ -14,7 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -37,11 +37,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.furina.classtools.ClassToolsApp
 import com.furina.classtools.data.session.Session
 import com.furina.classtools.data.settings.HomeContentSettings
 import com.furina.classtools.data.settings.LocalAppSettingsStore
-import com.furina.classtools.features.home.HOME_CONTENT_PERIOD_MS
 import com.furina.classtools.features.home.HOME_RECENT_LIMIT
 import com.furina.classtools.features.home.HOME_WEATHER_FRESH_MS
 import com.furina.classtools.features.home.HomeContentPreferences
@@ -49,8 +47,6 @@ import com.furina.classtools.features.home.HomePhrase
 import com.furina.classtools.features.home.HomePhraseBatch
 import com.furina.classtools.features.home.HomePhraseContext
 import com.furina.classtools.features.home.HomeRegion
-import com.furina.classtools.features.home.HomeSolar
-import com.furina.classtools.features.home.HomeTopic
 import com.furina.classtools.features.home.LocalHomeContextSource
 import com.furina.classtools.features.home.homeAtmosphere
 import com.furina.classtools.features.home.cardFacts
@@ -59,7 +55,6 @@ import com.furina.classtools.features.home.instantOrNull
 import com.furina.classtools.features.home.loadHomeRegions
 import com.furina.classtools.features.home.selectHomePhrase
 import com.furina.classtools.features.home.localHomePhrases
-import com.furina.classtools.features.home.validHomeSource
 import com.furina.classtools.ui.components.CtCard
 import com.furina.classtools.ui.navigation.navigationAccount
 import com.furina.classtools.ui.theme.CtSpace
@@ -74,22 +69,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
-private data class ShownPhrase(
-    val phrase: HomePhrase,
-    val date: String,
-    val time: HomeTopic,
-    val weatherRegion: String?,
-    val weatherTopic: HomeTopic?,
-    val courseTopic: HomeTopic?,
-    val courseOccurrence: Long?,
-    val sourceExpiresAt: Long?,
-    val openedAt: Long = 0,
-    val period: Long,
-    val solar: HomeSolar?,
-    val classDay: Boolean,
-    val refresh: Int,
-)
-
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun HomeContextCard(
@@ -102,9 +81,6 @@ internal fun HomeContextCard(
     refresh: Int = 0,
 ) {
     val account = session.navigationAccount
-    val app = LocalContext.current.applicationContext as? ClassToolsApp
-    val openings = app?.openedAt ?: remember { flowOf(0L) }
-    val openedAt by openings.collectAsStateWithLifecycle(initialValue = app?.openedAt?.value ?: 0L)
     val store = LocalAppSettingsStore.current
     val settingsFlow = remember(store, account) { store?.homeContent(account) ?: flowOf(HomeContentSettings()) }
     val settings by settingsFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -112,12 +88,10 @@ internal fun HomeContextCard(
     val source = LocalHomeContextSource.current
     val region = rememberHomeRegion(preferences.regionId)
     val regionId = region?.id
-    var readingWeather by remember(source, regionId) { mutableStateOf(source != null) }
     var weather by remember(source, regionId) { mutableStateOf(regionId?.let { source?.cachedWeather(it, now) }) }
     LaunchedEffect(source, regionId, active, settings != null, now / 60_000) {
         if (source != null && regionId != null && active && settings != null) {
             weather = source.weather(regionId, now)
-            readingWeather = false
         }
     }
     val facts = weather?.takeIf { regionId != null && it.validFor(regionId, now) }
@@ -128,108 +102,50 @@ internal fun HomeContextCard(
             weather = null
         }
     }
-    var content by remember(source) { mutableStateOf<HomePhraseBatch?>(null) }
-    var readCachedContent by remember(source) { mutableStateOf(source == null) }
-    LaunchedEffect(source, active, settings != null, preferences.onlineContent, now / 30_000, refresh) {
-        if (source != null && active && settings != null && preferences.onlineContent) {
-            source.cachedContent(now)?.let { content = it }
-            readCachedContent = true
-            content = source.content(now)
-        }
-    }
-    val validContent = content?.takeIf { preferences.onlineContent && it.validAt(now) }
-    val channel = validContent?.card
-    val sections = channel?.show
-    val rotation = validContent?.rotation
-    val candidates = if (rotation == null) validContent?.entries.orEmpty() else emptyList()
-    val local = rotation?.entries ?: localHomePhrases
-    val period = now / HOME_CONTENT_PERIOD_MS
     val context = HomePhraseContext.at(now, zone, facts?.topicAt(now), course.topic, facts?.important == true,
         facts?.solarAt(now), !course.cached && course.topic == null && course.next?.dayOffset == 0)
-    val date = context.date.toString()
-    val cardFacts = context.cardFacts(preferences)
     val scopeKey = session.issuedAt
-    val version = channel?.revision ?: period.toString()
-    var saved by remember(account, scopeKey, version) { mutableStateOf<ShownPhrase?>(null) }
+    var content by remember(account, scopeKey) { mutableStateOf<HomePhraseBatch?>(null) }
+    var selected by remember(account, scopeKey) { mutableStateOf<HomePhrase?>(null) }
     var lastPick by remember(account, scopeKey) { mutableStateOf<String?>(null) }
-    var recorded by rememberSaveable(account, scopeKey) { mutableStateOf<String?>(null) }
     var memorySeen by remember(account, scopeKey) { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var onScreen by remember { mutableStateOf(false) }
-    val history = settings?.seen.orEmpty() + memorySeen
-    val seed = (account.hashCode() * 31 + version.hashCode()) * 31 + refresh + openedAt.hashCode()
+    val latestContext by rememberUpdatedState(context)
+    val latestPreferences by rememberUpdatedState(preferences)
+    val latestHistory by rememberUpdatedState(settings?.seen.orEmpty() + memorySeen)
+    val latestNow by rememberUpdatedState(now)
 
-    fun qualifies(item: ShownPhrase): Boolean {
-        val phrase = item.phrase
-        if (channel != null) {
-            return channel.show.phrase && channel.items.any { it.phrase() == phrase && it.allowed(cardFacts) }
-        }
-        if (item.period != period) return false
-        if (rotation != null && phrase !in rotation.entries) return false
-        if (rotation == null && !phrase.online && phrase !in local) return false
-        if (!context.allows(phrase, preferences)) return false
-        if (phrase.topic.isWeather && item.weatherRegion != regionId) return false
-        if (phrase.topic.isCourse && item.courseOccurrence != course.occurrence) return false
-        return !phrase.online || (item.sourceExpiresAt ?: 0) > now && validHomeSource(phrase.sourceUrl)
-    }
-
-    fun save(phrase: HomePhrase) {
-        val expiry = if (phrase.online) instantOrNull(validContent?.expiresAt)?.toEpochMilli() else null
-        saved = ShownPhrase(
-            phrase, date, context.time, regionId, context.weather, course.topic, course.occurrence, expiry, openedAt,
-            period, context.solar, context.classDay, refresh,
-        )
-        lastPick = phrase.id
-    }
-
-    val eligibleSaved = saved?.takeIf(::qualifies)
-    val waitingForMatchingFact = saved?.let {
-        (it.phrase.topic.isCourse && course.reloading && it.date == date) ||
-            (it.phrase.topic.isWeather && it.weatherRegion == regionId && readingWeather &&
-                it.date == date && it.time == context.time)
-    } == true
-    val provisional = remember(context, preferences, local, version) {
-        if (channel != null) null else selectHomePhrase(context, preferences.copy(english = false, onlineContent = false),
-            emptyList(), emptyMap(), now, seed, local = local)
-    }
-
-    LaunchedEffect(active, settings != null, preferences.funContent, preferences.tone, preferences.english,
-        preferences.onlineContent, date, context.time, context.weather, context.course, context.importantWeather,
-        regionId, course.occurrence, waitingForMatchingFact, eligibleSaved?.phrase?.id, openedAt, readCachedContent,
-        version, context.solar, context.classDay, rotation?.revision, refresh) {
-        if (!active || settings == null || !preferences.funContent || waitingForMatchingFact ||
-            preferences.onlineContent && !readCachedContent) return@LaunchedEffect
-        val contextChanged = saved?.let {
-            (it.date != date || it.time != context.time) ||
-                it.solar != context.solar ||
-                it.classDay != context.classDay ||
-                it.courseTopic != course.topic ||
-                (context.urgentCourse && it.courseOccurrence != course.occurrence) ||
-                (context.weather in setOf(HomeTopic.RAIN, HomeTopic.HEAT, HomeTopic.COOLING) &&
-                    (it.weatherTopic != context.weather || it.weatherRegion != regionId))
-        } == true
-        val refreshed = saved?.openedAt != openedAt || saved?.refresh != refresh
-        if (eligibleSaved != null && !contextChanged && !refreshed) return@LaunchedEffect
+    LaunchedEffect(account, scopeKey, source, active, settings != null, refresh) {
+        if (!active || settings == null) return@LaunchedEffect
+        val batch = if (latestPreferences.onlineContent) source?.content(latestNow) else null
+        val match = latestContext
+        val prefs = latestPreferences
+        val history = latestHistory
         val previous = lastPick ?: history.maxByOrNull { it.value }?.key
-        if (channel != null) {
-            val next = channel.pick(cardFacts, history, now, previous, seed)
-            if (next != null) save(next.phrase()) else saved = null
-            return@LaunchedEffect
+        val seed = (account.hashCode() * 31 + latestNow.hashCode()) * 31 + refresh
+        val card = batch?.card
+        val rotation = batch?.rotation
+        content = batch
+        selected = when {
+            !prefs.funContent -> null
+            card != null -> card.pick(match.cardFacts(prefs), history, latestNow, previous, seed)?.phrase()
+            else -> selectHomePhrase(match, prefs, if (rotation == null) batch?.entries.orEmpty() else emptyList(),
+                history, latestNow, seed, excluding = previous, local = rotation?.entries ?: localHomePhrases, manual = false)
         }
-        selectHomePhrase(context, preferences, candidates, history, now, seed,
-            excluding = previous.takeIf { contextChanged || refreshed }, local = local, manual = false)?.let(::save)
+        selected?.let { lastPick = it.id }
     }
-    val phrase = if (preferences.funContent && sections?.phrase != false) eligibleSaved?.phrase ?: provisional else null
+    val channel = content?.card
+    val sections = channel?.show
+    val phrase = selected.takeIf { preferences.funContent && sections?.phrase != false }
     val visible = active && onScreen
-    LaunchedEffect(eligibleSaved, visible, store, openedAt) {
-        val entry = eligibleSaved ?: return@LaunchedEffect
-        val id = entry.phrase.id
-        val record = "$version/$openedAt/$refresh/$id"
-        if (!visible || entry.openedAt != openedAt || entry.refresh != refresh || record == recorded) return@LaunchedEffect
+    LaunchedEffect(phrase?.id, visible, store) {
+        val id = phrase?.id ?: return@LaunchedEffect
+        if (!visible) return@LaunchedEffect
         withFrameNanos { }
-        memorySeen = (memorySeen + (id to now)).toList().sortedByDescending { it.second }.take(HOME_RECENT_LIMIT).toMap()
-        recorded = record
+        val shownAt = latestNow
+        memorySeen = (memorySeen + (id to shownAt)).toList().sortedByDescending { it.second }.take(HOME_RECENT_LIMIT).toMap()
         try {
-            store?.recordHomePhrase(account, id, now)
+            store?.recordHomePhrase(account, id, shownAt)
         } catch (_: java.io.IOException) {
             // The in-memory history still covers the current visit.
         }
@@ -267,7 +183,7 @@ internal fun HomeContextCard(
                             },
                             style = if (phrase.cardSize == "extraLarge" ||
                                 (channel == null && phrase.translation != null && preferences.onlineContent &&
-                                    validContent?.englishTypography == "extraLarge")
+                                    content?.englishTypography == "extraLarge")
                             ) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface)
                         phrase.translation?.takeIf { it.isNotBlank() }?.let { translation ->
