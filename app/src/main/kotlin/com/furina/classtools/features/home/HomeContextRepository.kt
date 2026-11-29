@@ -45,6 +45,7 @@ internal class HomeContextRepository(
     private val weatherReads = LinkedHashMap<String, WeatherRead>()
     private val contentRequests = Mutex()
     private var lastContentAttempt: Long? = null
+    private var contentExpiresAt: Long? = null
     private var loadedDisk = false
     private var batch: HomePhraseBatch? = null
 
@@ -81,16 +82,19 @@ internal class HomeContextRepository(
         readDisk()
         val current = currentBatch(now)
         val url = base?.newBuilder()?.addPathSegments("home-context/content/v1")
-            ?.addQueryParameter("view", "period")?.build()?.toString()
+            ?.addQueryParameter("view", "channel")?.build()?.toString()
             ?: return@withLock current
+        val retry = current?.card?.pollSeconds?.times(1000L) ?: CONTENT_RETRY_MS
         if (lastContentAttempt?.let {
-                it / HOME_CONTENT_PERIOD_MS == now / HOME_CONTENT_PERIOD_MS && now - it in 0 until CONTENT_RETRY_MS
+                now - it in 0 until retry && contentExpiresAt?.let { end -> it >= end || now < end } != false
             } == true) return@withLock current
         val incoming = read(url)?.let(::parseBatch)?.takeIf { it.validAt(now) }
         lastContentAttempt = now
         if (incoming != null && incoming != current &&
-            (current == null || Instant.parse(incoming.generatedAt) >= Instant.parse(current.generatedAt))) {
+            (current == null || incoming.card?.policyRevision != current.card?.policyRevision ||
+                Instant.parse(incoming.generatedAt) >= Instant.parse(current.generatedAt))) {
             batch = incoming
+            contentExpiresAt = instantOrNull(incoming.expiresAt)?.toEpochMilli()
             withContext(Dispatchers.IO) { saveBatch(incoming) }
             return@withLock incoming
         }
@@ -111,6 +115,7 @@ internal class HomeContextRepository(
             File(cacheFile.parentFile, cacheFile.name + ".tmp").delete()
             runCatching { cacheFile.takeIf { it.length() in 1..MAX_BODY }?.readText()?.let(::parseBatch) }.getOrNull()
         }
+        contentExpiresAt = instantOrNull(batch?.expiresAt)?.toEpochMilli()
         loadedDisk = true
     }
 
@@ -141,6 +146,7 @@ internal class HomeContextRepository(
 
         private fun parseBatch(raw: String): HomePhraseBatch? {
             val pack = runCatching { NetJson.decodeFromString<HomePhraseBatch>(raw) }.getOrNull() ?: return null
+            pack.card?.let { return pack.takeIf { it.card?.valid() == true }?.copy(entries = emptyList(), rotation = null) }
             val items = pack.entries
             val rotation = pack.rotation
             if ((items.isEmpty() && rotation == null) || items.size > 12 || items.map { it.id }.distinct().size != items.size) return null

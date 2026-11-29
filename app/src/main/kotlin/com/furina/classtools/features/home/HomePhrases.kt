@@ -50,6 +50,7 @@ internal data class HomePhrase(
     val kind: HomePhraseKind? = null,
     val contexts: List<String> = emptyList(),
     val generated: Boolean = false,
+    val cardSize: String? = null,
 ) {
     val online: Boolean get() = topic == HomeTopic.EVERYDAY || topic == HomeTopic.STUDY
     val credit: String? get() = if (generated) null else sourceTitle ?: if (id.startsWith("local-")) "班级工具站" else null
@@ -66,6 +67,7 @@ internal data class HomeContentPreferences(
 )
 
 internal const val HOME_RECENT_MS = 7L * 24 * 60 * 60 * 1000
+internal const val HOME_RECENT_LIMIT = 160
 internal const val HOME_CONTENT_PERIOD_MS = 30L * 60 * 1000
 
 internal data class HomePhraseContext(

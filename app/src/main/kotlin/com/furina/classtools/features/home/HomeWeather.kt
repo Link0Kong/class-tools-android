@@ -118,6 +118,7 @@ internal data class HomePhraseBatch(
     val entries: List<HomePhrase>,
     val englishTypography: String = "large",
     val rotation: HomePhraseRotation? = null,
+    val card: HomeCardChannel? = null,
 ) {
     fun validAt(now: Long): Boolean {
         val from = instantOrNull(generatedAt)?.toEpochMilli() ?: return false

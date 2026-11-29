@@ -175,7 +175,7 @@ fun HomeScreen(
         if (nowMillis == null && pageActive) {
             while (true) {
                 liveTime = System.currentTimeMillis()
-                delay(60_000L - liveTime % 60_000L)
+                delay(30_000L - liveTime % 30_000L)
             }
         }
     }
@@ -295,6 +295,7 @@ fun HomeScreen(
     val hazeState = rememberHazeState()
     val density = LocalDensity.current
     val stickyProgress = ctStickyHeaderProgress(scrollState.value.toFloat(), density.density)
+    var cardRefresh by remember(session.sid) { mutableIntStateOf(0) }
     val contextCourse = remember(ttPlan, timetableState, currentTime, today, zone) {
         homeCourseContext(ttPlan, timetableState, currentTime, today, zone)
     }
@@ -304,7 +305,10 @@ fun HomeScreen(
             Box(modifier = Modifier.fillMaxSize().hazeSource(hazeState)) {
                 PullToRefreshBox(
                     isRefreshing = loads.isRefreshing,
-                    onRefresh = loads::refresh,
+                    onRefresh = {
+                        cardRefresh++
+                        loads.refresh()
+                    },
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -361,6 +365,7 @@ fun HomeScreen(
                                 zone = zone,
                                 active = pageActive,
                                 reduceMotion = reduceMotion,
+                                refresh = cardRefresh,
                             )
                             HomeReveal(enabled = animateEntrance, index = 1) {
                                 HomeTodayCoursesCard(

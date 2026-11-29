@@ -42,6 +42,7 @@ import com.furina.classtools.data.session.Session
 import com.furina.classtools.data.settings.HomeContentSettings
 import com.furina.classtools.data.settings.LocalAppSettingsStore
 import com.furina.classtools.features.home.HOME_CONTENT_PERIOD_MS
+import com.furina.classtools.features.home.HOME_RECENT_LIMIT
 import com.furina.classtools.features.home.HOME_WEATHER_FRESH_MS
 import com.furina.classtools.features.home.HomeContentPreferences
 import com.furina.classtools.features.home.HomePhrase
@@ -52,6 +53,7 @@ import com.furina.classtools.features.home.HomeSolar
 import com.furina.classtools.features.home.HomeTopic
 import com.furina.classtools.features.home.LocalHomeContextSource
 import com.furina.classtools.features.home.homeAtmosphere
+import com.furina.classtools.features.home.cardFacts
 import com.furina.classtools.features.home.homeCreditUrl
 import com.furina.classtools.features.home.instantOrNull
 import com.furina.classtools.features.home.loadHomeRegions
@@ -85,6 +87,7 @@ private data class ShownPhrase(
     val period: Long,
     val solar: HomeSolar?,
     val classDay: Boolean,
+    val refresh: Int,
 )
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -96,6 +99,7 @@ internal fun HomeContextCard(
     zone: ZoneId,
     active: Boolean,
     reduceMotion: Boolean,
+    refresh: Int = 0,
 ) {
     val account = session.navigationAccount
     val app = LocalContext.current.applicationContext as? ClassToolsApp
@@ -126,14 +130,16 @@ internal fun HomeContextCard(
     }
     var content by remember(source) { mutableStateOf<HomePhraseBatch?>(null) }
     var readCachedContent by remember(source) { mutableStateOf(source == null) }
-    LaunchedEffect(source, active, settings != null, preferences.onlineContent, preferences.funContent, now / 60_000) {
-        if (source != null && active && settings != null && preferences.funContent && preferences.onlineContent) {
+    LaunchedEffect(source, active, settings != null, preferences.onlineContent, now / 30_000, refresh) {
+        if (source != null && active && settings != null && preferences.onlineContent) {
             source.cachedContent(now)?.let { content = it }
             readCachedContent = true
             content = source.content(now)
         }
     }
     val validContent = content?.takeIf { preferences.onlineContent && it.validAt(now) }
+    val channel = validContent?.card
+    val sections = channel?.show
     val rotation = validContent?.rotation
     val candidates = if (rotation == null) validContent?.entries.orEmpty() else emptyList()
     val local = rotation?.entries ?: localHomePhrases
@@ -141,16 +147,22 @@ internal fun HomeContextCard(
     val context = HomePhraseContext.at(now, zone, facts?.topicAt(now), course.topic, facts?.important == true,
         facts?.solarAt(now), !course.cached && course.topic == null && course.next?.dayOffset == 0)
     val date = context.date.toString()
+    val cardFacts = context.cardFacts(preferences)
     val scopeKey = session.issuedAt
-    var saved by remember(account, scopeKey, period) { mutableStateOf<ShownPhrase?>(null) }
+    val version = channel?.revision ?: period.toString()
+    var saved by remember(account, scopeKey, version) { mutableStateOf<ShownPhrase?>(null) }
+    var lastPick by remember(account, scopeKey) { mutableStateOf<String?>(null) }
     var recorded by rememberSaveable(account, scopeKey) { mutableStateOf<String?>(null) }
     var memorySeen by remember(account, scopeKey) { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var onScreen by remember { mutableStateOf(false) }
     val history = settings?.seen.orEmpty() + memorySeen
-    val seed = (account.hashCode() * 31 + date.hashCode()) * 31 + period.toInt()
+    val seed = (account.hashCode() * 31 + version.hashCode()) * 31 + refresh + openedAt.hashCode()
 
     fun qualifies(item: ShownPhrase): Boolean {
         val phrase = item.phrase
+        if (channel != null) {
+            return channel.show.phrase && channel.items.any { it.phrase() == phrase && it.allowed(cardFacts) }
+        }
         if (item.period != period) return false
         if (rotation != null && phrase !in rotation.entries) return false
         if (rotation == null && !phrase.online && phrase !in local) return false
@@ -164,8 +176,9 @@ internal fun HomeContextCard(
         val expiry = if (phrase.online) instantOrNull(validContent?.expiresAt)?.toEpochMilli() else null
         saved = ShownPhrase(
             phrase, date, context.time, regionId, context.weather, course.topic, course.occurrence, expiry, openedAt,
-            period, context.solar, context.classDay,
+            period, context.solar, context.classDay, refresh,
         )
+        lastPick = phrase.id
     }
 
     val eligibleSaved = saved?.takeIf(::qualifies)
@@ -174,15 +187,15 @@ internal fun HomeContextCard(
             (it.phrase.topic.isWeather && it.weatherRegion == regionId && readingWeather &&
                 it.date == date && it.time == context.time)
     } == true
-    val provisional = remember(context, preferences, local, period) {
-        selectHomePhrase(context, preferences.copy(english = false, onlineContent = false),
+    val provisional = remember(context, preferences, local, version) {
+        if (channel != null) null else selectHomePhrase(context, preferences.copy(english = false, onlineContent = false),
             emptyList(), emptyMap(), now, seed, local = local)
     }
 
     LaunchedEffect(active, settings != null, preferences.funContent, preferences.tone, preferences.english,
         preferences.onlineContent, date, context.time, context.weather, context.course, context.importantWeather,
         regionId, course.occurrence, waitingForMatchingFact, eligibleSaved?.phrase?.id, openedAt, readCachedContent,
-        period, context.solar, context.classDay, rotation?.revision) {
+        version, context.solar, context.classDay, rotation?.revision, refresh) {
         if (!active || settings == null || !preferences.funContent || waitingForMatchingFact ||
             preferences.onlineContent && !readCachedContent) return@LaunchedEffect
         val contextChanged = saved?.let {
@@ -194,21 +207,26 @@ internal fun HomeContextCard(
                 (context.weather in setOf(HomeTopic.RAIN, HomeTopic.HEAT, HomeTopic.COOLING) &&
                     (it.weatherTopic != context.weather || it.weatherRegion != regionId))
         } == true
-        val refreshed = saved?.openedAt != openedAt
+        val refreshed = saved?.openedAt != openedAt || saved?.refresh != refresh
         if (eligibleSaved != null && !contextChanged && !refreshed) return@LaunchedEffect
-        val previous = saved?.phrase?.id ?: history.maxByOrNull { it.value }?.key
+        val previous = lastPick ?: history.maxByOrNull { it.value }?.key
+        if (channel != null) {
+            val next = channel.pick(cardFacts, history, now, previous, seed)
+            if (next != null) save(next.phrase()) else saved = null
+            return@LaunchedEffect
+        }
         selectHomePhrase(context, preferences, candidates, history, now, seed,
             excluding = previous.takeIf { contextChanged || refreshed }, local = local, manual = false)?.let(::save)
     }
-    val phrase = if (preferences.funContent) eligibleSaved?.phrase ?: provisional else null
+    val phrase = if (preferences.funContent && sections?.phrase != false) eligibleSaved?.phrase ?: provisional else null
     val visible = active && onScreen
     LaunchedEffect(eligibleSaved, visible, store, openedAt) {
         val entry = eligibleSaved ?: return@LaunchedEffect
         val id = entry.phrase.id
-        val record = "$period/$openedAt/$id"
-        if (!visible || entry.openedAt != openedAt || record == recorded) return@LaunchedEffect
+        val record = "$version/$openedAt/$refresh/$id"
+        if (!visible || entry.openedAt != openedAt || entry.refresh != refresh || record == recorded) return@LaunchedEffect
         withFrameNanos { }
-        memorySeen = (memorySeen + (id to now)).toList().takeLast(96).toMap()
+        memorySeen = (memorySeen + (id to now)).toList().sortedByDescending { it.second }.take(HOME_RECENT_LIMIT).toMap()
         recorded = record
         try {
             store?.recordHomePhrase(account, id, now)
@@ -217,10 +235,12 @@ internal fun HomeContextCard(
         }
     }
 
-    val scene = if (preferences.funContent) homeAtmosphere(facts, now, context.time) else null
+    val scene = if (preferences.funContent && sections?.atmosphere != false) homeAtmosphere(facts, now, context.time) else null
     val response = rememberHomeAtmosphereResponse(scene, account, scopeKey, active, preferences.motion && !reduceMotion)
     val greeting = HomeWorkbenchLogic.greeting(Instant.ofEpochMilli(now).atZone(zone).hour)
     val name = session.name.trim()
+    if (sections != null && !sections.phrase && !sections.date && !sections.greeting &&
+        !sections.weather && !sections.atmosphere) return
 
     CtCard(modifier = Modifier.testTag("home_context_card").semantics { testTagsAsResourceId = true }) {
         Column(verticalArrangement = Arrangement.spacedBy(CtSpace.xs)) {
@@ -234,9 +254,9 @@ internal fun HomeContextCard(
                         horizontalArrangement = Arrangement.spacedBy(CtSpace.sm),
                         verticalArrangement = Arrangement.spacedBy(CtSpace.xxs),
                     ) {
-                        Text(HomeWorkbenchLogic.dateText(context.date), style = CtText.label,
+                        if (sections?.date != false) Text(HomeWorkbenchLogic.dateText(context.date), style = CtText.label,
                             color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.testTag("home_context_date"))
-                        Text(if (name.isEmpty()) greeting else "$greeting，$name", style = CtText.label,
+                        if (sections?.greeting != false) Text(if (name.isEmpty()) greeting else "$greeting，$name", style = CtText.label,
                             color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.testTag("home_context_greeting"))
                     }
@@ -245,8 +265,9 @@ internal fun HomeContextCard(
                             modifier = Modifier.testTag("home_context_phrase").onGloballyPositioned {
                                 onScreen = it.boundsInWindow().height > 0f
                             },
-                            style = if (phrase.translation != null && preferences.onlineContent &&
-                                validContent?.englishTypography == "extraLarge"
+                            style = if (phrase.cardSize == "extraLarge" ||
+                                (channel == null && phrase.translation != null && preferences.onlineContent &&
+                                    validContent?.englishTypography == "extraLarge")
                             ) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface)
                         phrase.translation?.takeIf { it.isNotBlank() }?.let { translation ->
@@ -268,7 +289,7 @@ internal fun HomeContextCard(
                     HomeAtmosphereIcon(scene, response)
                 }
             }
-            if (facts != null && region != null) {
+            if (sections?.weather != false && facts != null && region != null) {
                 if (phrase != null) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 val temperature = facts.temperatureC?.let { it.roundToInt().toString() + " ℃" }
                 val time = instantOrNull(facts.validTime)?.atZone(weatherZone)?.format(weatherTime)

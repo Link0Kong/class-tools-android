@@ -13,6 +13,7 @@ import com.furina.classtools.ui.theme.AppearanceMode
 import com.furina.classtools.ui.theme.AppearanceSettings
 import com.furina.classtools.ui.theme.CtLightSetting
 import com.furina.classtools.data.network.NetJson
+import com.furina.classtools.features.home.HOME_RECENT_LIMIT
 import com.furina.classtools.features.home.HOME_RECENT_MS
 import com.furina.classtools.features.home.HomeContentPreferences
 import kotlinx.coroutines.flow.Flow
@@ -173,7 +174,7 @@ class AppSettingsStore(private val context: Context) {
             val current = decodeHomeContent(prefs[key])
             val seen = (current.seen + (id to maxOf(seenAt, current.seen[id] ?: 0L)))
                 .filterValues { it <= seenAt && seenAt - it < HOME_RECENT_MS }
-                .toList().sortedByDescending { it.second }.take(96).toMap()
+                .toList().sortedByDescending { it.second }.take(HOME_RECENT_LIMIT).toMap()
             prefs[key] = NetJson.encodeToString(HomeContentSettings.serializer(), current.copy(seen = seen))
         }
     }
