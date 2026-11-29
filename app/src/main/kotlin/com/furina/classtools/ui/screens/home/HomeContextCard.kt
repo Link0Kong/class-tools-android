@@ -131,7 +131,7 @@ internal fun HomeContextCard(
             !prefs.funContent -> null
             card != null -> card.pick(match.cardFacts(prefs), history, latestNow, previous, seed)?.phrase()
             else -> selectHomePhrase(match, prefs, if (rotation == null) batch?.entries.orEmpty() else emptyList(),
-                history, latestNow, seed, excluding = previous, local = rotation?.entries ?: localHomePhrases, manual = false)
+                history, latestNow, seed, excluding = previous, local = rotation?.entries ?: localHomePhrases)
         }
         selected?.let { lastPick = it.id }
     }

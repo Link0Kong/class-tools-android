@@ -3,7 +3,6 @@ package com.furina.classtools.ui.screens.profile
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -13,7 +12,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -40,7 +38,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.furina.classtools.data.settings.AppSettingsStore
 import com.furina.classtools.features.home.HomeContentPreferences
 import com.furina.classtools.features.home.HomeRegion
-import com.furina.classtools.features.home.HomeTone
 import com.furina.classtools.features.home.loadHomeRegions
 import com.furina.classtools.ui.components.CtButton
 import com.furina.classtools.ui.components.CtButtonStyle
@@ -91,15 +88,8 @@ internal fun HomeContentSettingsSheet(store: AppSettingsStore, account: String, 
                         subtitle = if (current.funContent) null else "简洁模式")
                     if (current.funContent) {
                         HomeSettingSwitch("联网文案", current.onlineContent, { value -> change { it.copy(onlineContent = value) } })
-                        HomeSettingSwitch("偶尔显示英语", current.english, { value -> change { it.copy(english = value) } })
+                        HomeSettingSwitch("显示英文句子", current.english, { value -> change { it.copy(english = value) } })
                         HomeSettingSwitch("装饰动效", current.motion, { value -> change { it.copy(motion = value) } })
-                        Text("语气", style = CtText.label, color = MaterialTheme.colorScheme.onSurface)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(CtSpace.xs)) {
-                            HomeTone.entries.forEach { tone ->
-                                FilterChip(selected = current.tone == tone, onClick = { change { it.copy(tone = tone) } },
-                                    label = { Text(tone.label) }, modifier = Modifier.heightIn(min = 48.dp))
-                            }
-                        }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     val regionLabel = region?.label ?: if (current.regionId == null || regions != null) HomeRegion.minhou.label else "读取中"

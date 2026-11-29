@@ -54,19 +54,18 @@ class HomeContextLogicTest {
         assertNull(record.copy(conditionCode = 310).topicAt(at(21, 4)))
     }
 
-    @Test fun selectionPrioritizesFactsAndEnglishOptOutSurvivesManualRotation() {
+    @Test fun selectionMixesEligibleTopicsAndHonorsEnglishOptOut() {
         val now = at(8, 4)
         val rain = HomePhraseContext.at(now, zone, HomeTopic.RAIN, null, false)
         val near = rain.copy(course = HomeTopic.UPCOMING)
         fun pick(context: HomePhraseContext, selected: String? = null, seed: Int = 0) =
             selectHomePhrase(context, preferences.copy(english = false), emptyList(), emptyMap(), now, seed, selected)
-        assertEquals(HomeTopic.RAIN, pick(rain)?.topic)
-        assertEquals(HomeTopic.UPCOMING, pick(near)?.topic)
+        val topics = (0 until 40).mapNotNull { pick(near, seed = it)?.topic }.toSet()
+        assertEquals(setOf(HomeTopic.RAIN, HomeTopic.UPCOMING, HomeTopic.MORNING, HomeTopic.GENERAL), topics)
         var previous: String? = null
         repeat(40) { index ->
             val phrase = checkNotNull(pick(rain, previous, index))
             assertNotEquals(HomeTopic.ENGLISH, phrase.topic)
-            assertEquals(preferences.tone, phrase.tone)
             assertNotEquals(previous, phrase.id)
             previous = phrase.id
         }

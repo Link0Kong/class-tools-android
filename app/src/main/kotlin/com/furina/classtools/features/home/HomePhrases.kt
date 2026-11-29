@@ -3,15 +3,8 @@ package com.furina.classtools.features.home
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlin.random.Random
 import kotlinx.serialization.Serializable
-
-internal enum class HomeTone(val label: String) {
-    SIMPLE("简洁"), GENTLE("温柔"), PLAYFUL("俏皮");
-
-    companion object {
-        fun fromStorage(value: String?): HomeTone = entries.firstOrNull { it.name == value } ?: GENTLE
-    }
-}
 
 internal enum class HomeTopic {
     MORNING, DAY, DUSK, NIGHT,
@@ -43,7 +36,6 @@ internal data class HomePhrase(
     val id: String,
     val text: String,
     val topic: HomeTopic,
-    val tone: HomeTone,
     val translation: String? = null,
     val sourceTitle: String? = null,
     val sourceUrl: String? = null,
@@ -62,7 +54,6 @@ internal data class HomeContentPreferences(
     val onlineContent: Boolean = true,
     val english: Boolean = true,
     val motion: Boolean = true,
-    val tone: HomeTone = HomeTone.GENTLE,
     val regionId: String? = null,
 )
 
@@ -82,9 +73,7 @@ internal data class HomePhraseContext(
     val urgentCourse: Boolean get() = course in setOf(HomeTopic.UPCOMING, HomeTopic.BREAK, HomeTopic.ONGOING)
 
     fun allows(phrase: HomePhrase, preferences: HomeContentPreferences): Boolean {
-        if (!preferences.funContent || (phrase.tone != preferences.tone &&
-                phrase.kind !in setOf(HomePhraseKind.POETRY, HomePhraseKind.ENGLISH_QUOTE, HomePhraseKind.NEWS))
-        ) return false
+        if (!preferences.funContent) return false
         if (phrase.contexts.isNotEmpty() && (importantWeather ||
                 (solar?.name !in phrase.contexts && !(classDay && "CLASS_DAY" in phrase.contexts)))) return false
         return when {
@@ -121,43 +110,24 @@ internal fun selectHomePhrase(
     seed: Int,
     excluding: String? = null,
     local: List<HomePhrase> = localHomePhrases,
-    manual: Boolean = excluding != null,
 ): HomePhrase? {
     val eligible = (local + online).filter { context.allows(it, preferences) }
     val alternatives = eligible.filterNot { it.id == excluding }.ifEmpty { eligible }
     val recent = history.filterValues { it <= now && now - it < HOME_RECENT_MS }
-    val contextualWeather = context.weather in setOf(HomeTopic.RAIN, HomeTopic.HEAT, HomeTopic.COOLING)
-    val priority = when {
-        context.urgentCourse -> alternatives.filter { it.topic == context.course }
-        contextualWeather && !manual -> alternatives.filter { it.topic == context.weather }
-        else -> alternatives.filter { context.solar?.name in it.contexts }
-    }
-    val preferred = priority.ifEmpty {
-        if (alternatives.any { it.kind != null }) {
-            val kinds = HomePhraseKind.entries
-            val kind = kinds[Math.floorMod(now / HOME_CONTENT_PERIOD_MS, kinds.size.toLong()).toInt()]
-            val matching = alternatives.filter { it.kind == kind }.ifEmpty { alternatives }
-            return@ifEmpty matching.filter { it.topic == context.course || it.topic == context.weather ||
-                it.topic == context.time || context.classDay && "CLASS_DAY" in it.contexts }.ifEmpty { matching }
-        }
-        val english = alternatives.filter { it.topic == HomeTopic.ENGLISH }
-        val others = alternatives.filterNot { it.topic == HomeTopic.ENGLISH }
-        if (Math.floorMod(seed, 4) == 0 && english.isNotEmpty()) english else others.ifEmpty { english }
-    }
-    val unseen = preferred.filterNot { it.id in recent }
-    // Keep urgent and weather context when their pools are small, then reuse the oldest eligible line.
+    val unseen = alternatives.filterNot { it.id in recent }
     val candidates = unseen.ifEmpty {
-        val oldest = preferred.minOfOrNull { recent[it.id] ?: Long.MIN_VALUE }
-        preferred.filter { (recent[it.id] ?: Long.MIN_VALUE) == oldest }
+        val oldest = alternatives.minOfOrNull { recent[it.id] ?: Long.MIN_VALUE }
+        alternatives.filter { (recent[it.id] ?: Long.MIN_VALUE) == oldest }
     }
-    return if (candidates.isEmpty()) null else candidates[Math.floorMod(seed, candidates.size)]
+    return candidates.randomOrNull(Random(seed))
 }
 
 internal val localHomePhrases: List<HomePhrase> = buildList {
-    fun group(topic: HomeTopic, simple: String, gentle: String, playful: String) {
-        listOf(simple, gentle, playful).forEachIndexed { index, line ->
-            val tone = HomeTone.entries[index]
-            add(HomePhrase("local-" + topic.name.lowercase() + "-" + tone.name.lowercase(), line, topic, tone))
+    fun group(topic: HomeTopic, vararg lines: String) {
+        // Preserve the IDs stored by previously installed versions.
+        val suffixes = listOf("simple", "gentle", "playful")
+        lines.forEachIndexed { index, line ->
+            add(HomePhrase("local-" + topic.name.lowercase() + "-" + suffixes[index], line, topic))
         }
     }
 
@@ -178,16 +148,16 @@ internal val localHomePhrases: List<HomePhrase> = buildList {
     group(HomeTopic.NO_CLASS, "今天的课表里没有安排。", "课表空出一天，时间可以慢些走。", "今天的课表留了一整页空白。")
     group(HomeTopic.GENERAL, "可以先记下一个问题。", "给手边的事一点专注，也给自己一点余地。", "脑袋也需要一个放便签的角落。")
 
-    fun english(id: Int, tone: HomeTone, text: String, translation: String) {
-        add(HomePhrase("local-en-$id", text, HomeTopic.ENGLISH, tone, translation))
+    fun english(id: Int, text: String, translation: String) {
+        add(HomePhrase("local-en-$id", text, HomeTopic.ENGLISH, translation))
     }
-    english(1, HomeTone.SIMPLE, "Start with one clear question.", "先从一个清楚的问题开始。")
-    english(2, HomeTone.SIMPLE, "Leave a little room to think.", "留一点空间思考。")
-    english(3, HomeTone.SIMPLE, "A short note can save an idea.", "简短的一笔，就能留住一个想法。")
-    english(4, HomeTone.GENTLE, "Small steps still move you forward.", "步子虽小，也在向前。")
-    english(5, HomeTone.GENTLE, "Make room for one new idea today.", "今天，给一个新想法留点位置。")
-    english(6, HomeTone.GENTLE, "Some ideas take a little quiet.", "有些想法需要一点安静。")
-    english(7, HomeTone.PLAYFUL, "Give your curiosity a window seat.", "给好奇心留个靠窗的位置。")
-    english(8, HomeTone.PLAYFUL, "Let a good question start the conversation.", "让一个好问题来开场。")
-    english(9, HomeTone.PLAYFUL, "Your notebook has room for a detour.", "笔记本也容得下一点跑题。")
+    english(1, "Start with one clear question.", "先从一个清楚的问题开始。")
+    english(2, "Leave a little room to think.", "留一点空间思考。")
+    english(3, "A short note can save an idea.", "简短的一笔，就能留住一个想法。")
+    english(4, "Small steps still move you forward.", "步子虽小，也在向前。")
+    english(5, "Make room for one new idea today.", "今天，给一个新想法留点位置。")
+    english(6, "Some ideas take a little quiet.", "有些想法需要一点安静。")
+    english(7, "Give your curiosity a window seat.", "给好奇心留个靠窗的位置。")
+    english(8, "Let a good question start the conversation.", "让一个好问题来开场。")
+    english(9, "Your notebook has room for a detour.", "笔记本也容得下一点跑题。")
 }
