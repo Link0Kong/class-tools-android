@@ -77,6 +77,7 @@ internal fun HomeContextCard(
     now: Long,
     zone: ZoneId,
     active: Boolean,
+    entered: Boolean = active,
     reduceMotion: Boolean,
     refresh: Int = 0,
 ) {
@@ -115,8 +116,8 @@ internal fun HomeContextCard(
     val latestHistory by rememberUpdatedState(settings?.seen.orEmpty() + memorySeen)
     val latestNow by rememberUpdatedState(now)
 
-    LaunchedEffect(account, scopeKey, source, active, settings != null, refresh) {
-        if (!active || settings == null) return@LaunchedEffect
+    LaunchedEffect(account, scopeKey, source, entered, settings != null, refresh) {
+        if (!entered || settings == null) return@LaunchedEffect
         val batch = if (latestPreferences.onlineContent) source?.content(latestNow) else null
         val match = latestContext
         val prefs = latestPreferences

@@ -153,6 +153,7 @@ fun HomeScreen(
     /** H-04：电量卡未关注宿舍时直接打开宿主的选择器（宿主通过路由参数让电费页首帧弹选择器）。 */
     onOpenPowerPicker: (() -> Unit)? = null,
     isPageActive: Boolean = true,
+    isHomeEntered: Boolean = isPageActive,
     onCardOpen: ((String, String?) -> Unit)? = null,
     nowMillis: Long? = null,
     initialTtPlan: TtPlan? = null,
@@ -364,6 +365,7 @@ fun HomeScreen(
                                 now = currentTime,
                                 zone = zone,
                                 active = pageActive,
+                                entered = isHomeEntered && lifecycleResumed,
                                 reduceMotion = reduceMotion,
                                 refresh = cardRefresh,
                             )

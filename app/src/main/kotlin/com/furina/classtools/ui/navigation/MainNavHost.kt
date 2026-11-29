@@ -1510,6 +1510,7 @@ private fun RootTabs(
                     showNotificationPermissionBanner = showNotificationPermissionBanner,
                     onOpenPermissions = onOpenPermissions,
                     isPageActive = rootActive && pagerState.settledPage == 0 && !pagerState.isScrollInProgress,
+                    isHomeEntered = rootActive && pagerState.settledPage == 0,
                     editSession = homeToolsEdit,
                     onOpenPowerPicker = onOpenPowerPicker,
                     onScan = onScan,
