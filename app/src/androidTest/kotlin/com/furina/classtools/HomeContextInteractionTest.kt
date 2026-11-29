@@ -24,7 +24,6 @@ import com.furina.classtools.features.home.HomeContentPreferences
 import com.furina.classtools.features.home.HomeContextRepository
 import com.furina.classtools.features.home.HomeContextSource
 import com.furina.classtools.features.home.HomePhraseBatch
-import com.furina.classtools.features.home.HomeTopic
 import com.furina.classtools.features.home.HomeWeather
 import com.furina.classtools.features.home.LocalHomeContextSource
 import com.furina.classtools.ui.navigation.navigationAccount
@@ -86,7 +85,7 @@ class HomeContextInteractionTest {
             override suspend fun weather(regionId: String, now: Long): HomeWeather? = null
             override suspend fun content(now: Long): HomePhraseBatch {
                 val channel = channelJson.decodeFromString<HomeCardChannel>(
-                    """{"revision":"${"a".repeat(64)}","policyRevision":"${"b".repeat(64)}",
+                    """{"source":"server-batch-v2","revision":"${"a".repeat(64)}","policyRevision":"${"b".repeat(64)}",
                         "pollSeconds":60,"recentHours":24,"contextSlack":0,"toneWeight":0,
                         "show":{"phrase":true,"date":true,"greeting":true,"weather":true,"atmosphere":true},
                         "items":[{"id":"card-0123456789abcdefabcdef01","group":"REVIEW","weight":1,
@@ -98,7 +97,6 @@ class HomeContextInteractionTest {
                 return HomePhraseBatch(
                     Instant.ofEpochMilli(now - 1000).toString(),
                     Instant.ofEpochMilli(now + 60_000).toString(),
-                    emptyList(),
                     card = channel,
                 )
             }
@@ -225,13 +223,13 @@ class HomeContextInteractionTest {
                 override suspend fun content(now: Long): HomePhraseBatch {
                     releaseContent.await()
                     val channel = channelJson.decodeFromString<HomeCardChannel>(
-                        """{"revision":"${"a".repeat(64)}","policyRevision":"${"b".repeat(64)}",
+                        """{"source":"server-batch-v2","revision":"${"a".repeat(64)}","policyRevision":"${"b".repeat(64)}",
                             "pollSeconds":60,"recentHours":24,"contextSlack":0,"toneWeight":0,
                             "show":{"phrase":false,"date":false,"greeting":$showGreeting,
                                 "weather":false,"atmosphere":false},"items":[]}""",
                     )
                     return HomePhraseBatch(Instant.ofEpochMilli(now - 1000).toString(),
-                        Instant.ofEpochMilli(now + 60_000).toString(), emptyList(), card = channel)
+                        Instant.ofEpochMilli(now + 60_000).toString(), card = channel)
                 }
             }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -433,9 +431,10 @@ class HomeContextInteractionTest {
                 "Expected a fresh reviewed batch from the loopback service"
             }
             assertTrue(result.validAt(now))
-            assertTrue(result.entries.any { it.topic == HomeTopic.EVERYDAY })
-            assertTrue(result.entries.any { it.topic == HomeTopic.STUDY })
-            assertEquals(result.entries.size, result.entries.map { it.id }.toSet().size)
+            assertEquals("server-batch-v2", result.card.source)
+            val items = result.card.items
+            assertEquals(12, items.count { it.group == "FUN" || it.group == "INTERACTION" })
+            assertEquals(items.size, items.map { it.id }.toSet().size)
             assertTrue(emptyCache.length() > 0)
         } finally {
             emptyCache.delete()

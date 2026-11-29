@@ -9,7 +9,6 @@ import com.furina.classtools.data.network.NetworkClients
 import com.furina.classtools.data.network.OkHttpTransport
 import java.io.File
 import java.io.IOException
-import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Instant
@@ -91,7 +90,7 @@ internal class HomeContextRepository(
         val incoming = read(url)?.let(::parseBatch)?.takeIf { it.validAt(now) }
         lastContentAttempt = now
         if (incoming != null && incoming != current &&
-            (current == null || incoming.card?.policyRevision != current.card?.policyRevision ||
+            (current == null || incoming.card.policyRevision != current.card.policyRevision ||
                 Instant.parse(incoming.generatedAt) >= Instant.parse(current.generatedAt))) {
             batch = incoming
             contentExpiresAt = instantOrNull(incoming.expiresAt)?.toEpochMilli()
@@ -113,7 +112,9 @@ internal class HomeContextRepository(
         if (loadedDisk) return
         batch = withContext(Dispatchers.IO) {
             File(cacheFile.parentFile, cacheFile.name + ".tmp").delete()
-            runCatching { cacheFile.takeIf { it.length() in 1..MAX_BODY }?.readText()?.let(::parseBatch) }.getOrNull()
+            val cached = runCatching { cacheFile.takeIf { it.length() in 1..MAX_BODY }?.readText()?.let(::parseBatch) }.getOrNull()
+            if (cached == null) cacheFile.delete()
+            cached
         }
         contentExpiresAt = instantOrNull(batch?.expiresAt)?.toEpochMilli()
         loadedDisk = true
@@ -141,32 +142,9 @@ internal class HomeContextRepository(
 
     companion object {
         private const val MAX_BODY = 64 * 1024
-        private const val CONTENT_RETRY_MS = 2L * 60 * 1000
-        private val onlineId = Regex("ai-[a-f0-9]{24}")
-
-        private fun parseBatch(raw: String): HomePhraseBatch? {
-            val pack = runCatching { NetJson.decodeFromString<HomePhraseBatch>(raw) }.getOrNull() ?: return null
-            pack.card?.let { return pack.takeIf { it.card?.valid() == true }?.copy(entries = emptyList(), rotation = null) }
-            val items = pack.entries
-            val rotation = pack.rotation
-            if ((items.isEmpty() && rotation == null) || items.size > 12 || items.map { it.id }.distinct().size != items.size) return null
-            if (items.any { !it.online || !onlineId.matches(it.id) || it.text.length !in 8..46 ||
-                    it.text.any(Char::isISOControl) || it.sourceTitle.isNullOrBlank() || !validHomeSource(it.sourceUrl) }) return null
-            if (rotation != null) {
-                val rows = rotation.entries
-                if (!rotation.revision.matches(Regex("[a-f0-9]{64}")) || rows.size > 112 ||
-                    rows.map { it.id }.distinct().size != rows.size || rows.any {
-                        !it.id.matches(Regex("local-[a-z0-9_-]+|(?:ai|manual|news)-[a-f0-9]{24}")) ||
-                            it.text.isBlank() || it.text.length > 120 || it.text.any(Char::isISOControl) ||
-                            (it.topic == HomeTopic.ENGLISH && (it.translation.isNullOrBlank() ||
-                                it.translation.length > 120 || it.translation.any(Char::isISOControl))) ||
-                            (it.online && (it.sourceTitle.isNullOrBlank() || !validHomeSource(it.sourceUrl))) ||
-                            (it.kind in setOf(HomePhraseKind.ENGLISH_QUOTE, HomePhraseKind.POETRY, HomePhraseKind.NEWS) &&
-                                it.sourceTitle.isNullOrBlank())
-                    }) return pack.copy(rotation = null).takeIf { items.isNotEmpty() }
-            }
-            return pack
-        }
+        private const val CONTENT_RETRY_MS = 60_000L
+        private fun parseBatch(raw: String): HomePhraseBatch? =
+            runCatching { NetJson.decodeFromString<HomePhraseBatch>(raw) }.getOrNull()?.takeIf { it.card.valid() }
     }
 }
 
@@ -174,13 +152,3 @@ internal fun homeCreditUrl(value: String?): String? = value?.toHttpUrlOrNull()?.
     it.isHttps && it.username.isEmpty() && it.password.isEmpty() && it.port == 443 &&
         !value.any { character -> character.isWhitespace() || character == '\\' }
 }?.toString()
-
-internal fun validHomeSource(value: String?): Boolean = try {
-    val uri = value?.let(::URI)
-    val host = uri?.host?.lowercase()
-    uri?.scheme == "https" && uri.rawUserInfo == null && uri.port in listOf(-1, 443) &&
-        host != null && (host == "lsc.cornell.edu" || host == "nlc.cn" || host.endsWith(".nlc.cn") ||
-            host == "cas.cn" || host.endsWith(".cas.cn"))
-} catch (_: java.net.URISyntaxException) {
-    false
-}

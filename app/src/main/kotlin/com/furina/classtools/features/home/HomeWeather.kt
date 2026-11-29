@@ -116,21 +116,15 @@ internal fun homeAtmosphere(weather: HomeWeather?, now: Long, time: HomeTopic): 
 }
 
 @Serializable
-internal data class HomePhraseRotation(val revision: String, val entries: List<HomePhrase>)
-
-@Serializable
 internal data class HomePhraseBatch(
     val generatedAt: String,
     val expiresAt: String,
-    val entries: List<HomePhrase>,
-    val englishTypography: String = "large",
-    val rotation: HomePhraseRotation? = null,
-    val card: HomeCardChannel? = null,
+    val card: HomeCardChannel,
 ) {
     fun validAt(now: Long): Boolean {
         val from = instantOrNull(generatedAt)?.toEpochMilli() ?: return false
         val to = instantOrNull(expiresAt)?.toEpochMilli() ?: return false
-        return from <= now && now < to && to - from in 1..(72L * 60 * 60 * 1000)
+        return from <= now && now < to && to - from in 1..(2L * 60 * 60 * 1000)
     }
 }
 

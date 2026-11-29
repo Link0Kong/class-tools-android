@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -50,16 +51,13 @@ import com.furina.classtools.features.home.HomeAtmosphere
 import com.furina.classtools.features.home.HomeContentPreferences
 import com.furina.classtools.features.home.HomePhrase
 import com.furina.classtools.features.home.HomePhraseBatch
-import com.furina.classtools.features.home.HomePhraseContext
+import com.furina.classtools.features.home.HomeCardTime
 import com.furina.classtools.features.home.HomeRegion
 import com.furina.classtools.features.home.LocalHomeContextSource
 import com.furina.classtools.features.home.homeAtmosphere
-import com.furina.classtools.features.home.cardFacts
 import com.furina.classtools.features.home.homeCreditUrl
 import com.furina.classtools.features.home.instantOrNull
 import com.furina.classtools.features.home.loadHomeRegions
-import com.furina.classtools.features.home.selectHomePhrase
-import com.furina.classtools.features.home.localHomePhrases
 import com.furina.classtools.ui.components.CtCard
 import com.furina.classtools.ui.navigation.navigationAccount
 import com.furina.classtools.ui.theme.LocalCtDarkTheme
@@ -109,8 +107,7 @@ internal fun HomeContextCard(
             if (weather == facts) weather = null
         }
     }
-    val context = HomePhraseContext.at(now, zone, facts?.topicAt(now), course.topic, facts?.important == true,
-        facts?.solarAt(now), !course.cached && course.topic == null && course.next?.dayOffset == 0)
+    val context = HomeCardTime.at(now, zone)
     val scopeKey = session.issuedAt
     var content by remember(account, scopeKey) { mutableStateOf<HomePhraseBatch?>(null) }
     var selected by remember(account, scopeKey) { mutableStateOf<HomePhrase?>(null) }
@@ -118,32 +115,40 @@ internal fun HomeContextCard(
     var memorySeen by remember(account, scopeKey) { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var onScreen by remember { mutableStateOf(false) }
     val latestContext by rememberUpdatedState(context)
-    val latestPreferences by rememberUpdatedState(preferences)
     val latestHistory by rememberUpdatedState(settings?.seen.orEmpty() + memorySeen)
     val latestNow by rememberUpdatedState(now)
 
-    LaunchedEffect(account, scopeKey, source, entered, settings != null, refresh) {
-        if (!entered || settings == null) return@LaunchedEffect
-        val batch = if (latestPreferences.onlineContent) source?.content(latestNow) else null
-        val match = latestContext
-        val prefs = latestPreferences
+    var batchRefresh by remember(account, scopeKey) { mutableIntStateOf(0) }
+    LaunchedEffect(account, scopeKey, source, entered, active, settings != null, refresh, batchRefresh,
+        preferences.funContent, preferences.onlineContent, preferences.english) {
+        if (!entered || !active || settings == null || !preferences.funContent || !preferences.onlineContent) {
+            selected = null
+            content = null
+            return@LaunchedEffect
+        }
+        val batch = source?.content(latestNow)?.takeIf { it.validAt(latestNow) }
         val history = latestHistory
         val previous = lastPick ?: history.maxByOrNull { it.value }?.key
-        val seed = (account.hashCode() * 31 + latestNow.hashCode()) * 31 + refresh
-        val card = batch?.card
-        val rotation = batch?.rotation
+        val seed = (account.hashCode() * 31 + latestNow.hashCode()) * 31 + refresh + batchRefresh
         content = batch
-        selected = when {
-            !prefs.funContent -> null
-            card != null -> card.pick(match.cardFacts(prefs), history, latestNow, previous, seed)?.phrase()
-            else -> selectHomePhrase(match, prefs, if (rotation == null) batch?.entries.orEmpty() else emptyList(),
-                history, latestNow, seed, excluding = previous, local = rotation?.entries ?: localHomePhrases)
-        }
+        selected = batch?.card?.pick(preferences.english, history, latestNow, previous, seed)?.phrase()
         selected?.let { lastPick = it.id }
     }
-    val channel = content?.card
-    val sections = channel?.show
-    val phrase = selected.takeIf { preferences.funContent && sections?.phrase != false }
+
+    LaunchedEffect(active, source, content, refresh, batchRefresh, preferences.funContent, preferences.onlineContent) {
+        if (!active || source == null || !preferences.funContent || !preferences.onlineContent) return@LaunchedEffect
+        val expires = instantOrNull(content?.expiresAt)?.toEpochMilli()
+        val remaining = expires?.minus(latestNow) ?: Long.MAX_VALUE
+        val wait = if (content?.card?.items.isNullOrEmpty()) minOf(remaining, 60_000L) else remaining
+        delay(wait.coerceAtLeast(1_000L))
+        if (remaining <= wait) {
+            selected = null
+            content = null
+        }
+        batchRefresh++
+    }
+    val sections = content?.card?.show
+    val phrase = selected.takeIf { preferences.funContent && preferences.onlineContent && content?.validAt(now) == true }
     val visible = active && onScreen
     LaunchedEffect(phrase?.id, visible, store) {
         val id = phrase?.id ?: return@LaunchedEffect
@@ -195,10 +200,8 @@ internal fun HomeContextCard(
                                 modifier = Modifier.testTag("home_context_phrase").onGloballyPositioned {
                                     onScreen = it.boundsInWindow().height > 0f
                                 },
-                                style = if (phrase.cardSize == "extraLarge" ||
-                                    (channel == null && phrase.translation != null && preferences.onlineContent &&
-                                        content?.englishTypography == "extraLarge")
-                                ) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                                style = if (phrase.cardSize == "extraLarge") MaterialTheme.typography.headlineSmall
+                                    else MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.onSurface)
                             phrase.translation?.takeIf { it.isNotBlank() }?.let { translation ->
                                 Text(translation, style = CtText.caption, color = MaterialTheme.colorScheme.onSurfaceVariant,
