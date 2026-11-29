@@ -54,6 +54,7 @@ import com.furina.classtools.features.home.homeAtmosphere
 import com.furina.classtools.features.home.instantOrNull
 import com.furina.classtools.features.home.loadHomeRegions
 import com.furina.classtools.features.home.selectHomePhrase
+import com.furina.classtools.features.home.localHomePhrases
 import com.furina.classtools.features.home.validHomeSource
 import com.furina.classtools.ui.components.CtCard
 import com.furina.classtools.ui.navigation.navigationAccount
@@ -130,8 +131,10 @@ internal fun HomeContextCard(
             content = source.content(now)
         }
     }
-    val validContent = content?.takeIf { it.validAt(now) }
-    val candidates = validContent?.entries.orEmpty()
+    val validContent = content?.takeIf { preferences.onlineContent && it.validAt(now) }
+    val rotation = validContent?.rotation
+    val candidates = if (rotation == null) validContent?.entries.orEmpty() else emptyList()
+    val local = rotation?.entries ?: localHomePhrases
     val context = HomePhraseContext.at(now, zone, facts?.topicAt(now), course.topic, facts?.important == true)
     val date = context.date.toString()
     val scopeKey = session.issuedAt
@@ -147,6 +150,8 @@ internal fun HomeContextCard(
 
     fun qualifies(item: ShownPhrase): Boolean {
         val phrase = item.phrase
+        if (rotation != null && phrase !in rotation.entries) return false
+        if (rotation == null && !phrase.online && phrase !in local) return false
         if (!context.allows(phrase, preferences)) return false
         if (phrase.topic.isWeather && item.weatherRegion != regionId) return false
         if (phrase.topic.isCourse && item.courseOccurrence != course.occurrence) return false
@@ -167,14 +172,14 @@ internal fun HomeContextCard(
             (it.phrase.topic.isWeather && it.weatherRegion == regionId && readingWeather &&
                 it.date == date && it.time == context.time)
     } == true
-    val provisional = remember(context.time, context.date, preferences) {
+    val provisional = remember(context.time, context.date, preferences, local) {
         selectHomePhrase(context.copy(weather = null, course = null), preferences.copy(english = false, onlineContent = false),
-            emptyList(), emptyMap(), now, seed)
+            emptyList(), emptyMap(), now, seed, local = local)
     }
 
     LaunchedEffect(active, settings != null, preferences.funContent, preferences.tone, preferences.english,
         preferences.onlineContent, date, context.time, context.weather, context.course, context.importantWeather,
-        regionId, course.occurrence, waitingForMatchingFact, eligibleSaved?.phrase?.id, openedAt, readCachedContent) {
+        regionId, course.occurrence, waitingForMatchingFact, eligibleSaved?.phrase?.id, openedAt, readCachedContent, rotation?.revision) {
         if (!active || settings == null || !preferences.funContent || waitingForMatchingFact ||
             preferences.onlineContent && !readCachedContent) return@LaunchedEffect
         val contextChanged = saved?.let {
@@ -187,7 +192,7 @@ internal fun HomeContextCard(
         if (eligibleSaved != null && !contextChanged && !refreshed) return@LaunchedEffect
         val previous = saved?.phrase?.id ?: history.maxByOrNull { it.value }?.key
         selectHomePhrase(context, preferences, candidates, history, now, seed,
-            excluding = previous.takeIf { contextChanged || refreshed }, manual = false)?.let(::save)
+            excluding = previous.takeIf { contextChanged || refreshed }, local = local, manual = false)?.let(::save)
     }
     val phrase = if (preferences.funContent) eligibleSaved?.phrase ?: provisional else null
     val visible = active && onScreen

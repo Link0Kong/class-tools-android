@@ -130,9 +130,21 @@ internal class HomeContextRepository(
         private fun parseBatch(raw: String): HomePhraseBatch? {
             val pack = runCatching { NetJson.decodeFromString<HomePhraseBatch>(raw) }.getOrNull() ?: return null
             val items = pack.entries
-            if (items.isEmpty() || items.size > 12 || items.map { it.id }.distinct().size != items.size) return null
+            val rotation = pack.rotation
+            if ((items.isEmpty() && rotation == null) || items.size > 12 || items.map { it.id }.distinct().size != items.size) return null
             if (items.any { !it.online || !onlineId.matches(it.id) || it.text.length !in 8..46 ||
                     it.text.any(Char::isISOControl) || it.sourceTitle.isNullOrBlank() || !validHomeSource(it.sourceUrl) }) return null
+            if (rotation != null) {
+                val rows = rotation.entries
+                if (!rotation.revision.matches(Regex("[a-f0-9]{64}")) || rows.size > 96 ||
+                    rows.map { it.id }.distinct().size != rows.size || rows.any {
+                        !it.id.matches(Regex("local-[a-z0-9_-]+|(?:ai|manual)-[a-f0-9]{24}")) ||
+                            it.text.isBlank() || it.text.length > 120 || it.text.any(Char::isISOControl) ||
+                            (it.topic == HomeTopic.ENGLISH && (it.translation.isNullOrBlank() ||
+                                it.translation.length > 120 || it.translation.any(Char::isISOControl))) ||
+                            (it.online && (it.sourceTitle.isNullOrBlank() || !validHomeSource(it.sourceUrl)))
+                    }) return pack.copy(rotation = null).takeIf { items.isNotEmpty() }
+            }
             return pack
         }
     }
