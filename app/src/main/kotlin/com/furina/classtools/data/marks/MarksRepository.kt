@@ -7,10 +7,12 @@ import com.furina.classtools.data.network.NetJson
 import com.furina.classtools.data.network.asObjectOrNull
 import com.furina.classtools.data.network.parseJsonOrNull
 import java.net.URLEncoder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -81,7 +83,14 @@ class DefaultMarksRepository(
     private var cachedSid: String? = null
     private var lastFetchAt = 0L
 
-    override suspend fun refresh(force: Boolean): ApiResult<MarksSnapshot> {
+    /**
+     * 2026-11-30 性能审计（android-07）：marks 响应 JSON 解析/快照重建切到
+     * [Dispatchers.Default]，不再占首屏（工作台/我的）主线程。
+     */
+    override suspend fun refresh(force: Boolean): ApiResult<MarksSnapshot> =
+        withContext(Dispatchers.Default) { refreshLocked(force) }
+
+    private suspend fun refreshLocked(force: Boolean): ApiResult<MarksSnapshot> {
         val sid = sidOrNull() ?: return ApiResult.Failure(ApiError.Config("请先完成身份验证"))
         mutex.lock()
         try {

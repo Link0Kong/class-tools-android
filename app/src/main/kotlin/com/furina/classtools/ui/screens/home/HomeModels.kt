@@ -234,6 +234,17 @@ object HomeWorkbenchLogic {
     fun todaySessions(plan: TtPlan?): List<com.furina.classtools.data.timetable.SessionInfo> =
         plan?.today.orEmpty()
 
+    /**
+     * 今日课程卡排序：未上完的课程在前，已上完的课程沉底；组内保持时间顺序。
+     *
+     * 卡片把上课中/下一节单独突出展示，其余课程按本顺序排列，避免已上完的课夹在待上课程之间。
+     */
+    fun courseCardOrder(sessions: List<SessionInfo>): List<SessionInfo> {
+        if (sessions.none { it.state == SessionState.DONE }) return sessions
+        val (open, done) = sessions.partition { it.state != SessionState.DONE }
+        return open + done
+    }
+
     /** 是否存在「上课中」的课（卡片显示 pill）。 */
     fun hasOngoing(plan: TtPlan?): Boolean =
         plan?.today?.any {

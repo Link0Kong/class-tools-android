@@ -43,7 +43,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,10 +65,12 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.furina.classtools.data.homework.HomeworkRepository
 import com.furina.classtools.data.marks.MarksRepository
 import com.furina.classtools.data.marks.MarksSnapshot
@@ -172,11 +173,13 @@ fun HomeScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { lifecycleResumed = false }
     val pageActive = isPageActive && lifecycleResumed
     var liveTime by remember { mutableStateOf(System.currentTimeMillis()) }
+    // 2026-11-30 性能审计（android-10）：时间节拍对齐到分钟边界（原 30s），
+    // 让整页重组与 TtCalendar.plan 整学期重算从每分钟 2 次降到 1 次；用户无操作不再有 30s 周期工作。
     LaunchedEffect(pageActive, nowMillis) {
         if (nowMillis == null && pageActive) {
             while (true) {
                 liveTime = System.currentTimeMillis()
-                delay(30_000L - liveTime % 30_000L)
+                delay(60_000L - liveTime % 60_000L)
             }
         }
     }
@@ -186,12 +189,14 @@ fun HomeScreen(
     val marksFlow = remember(marksRepository) {
         marksRepository?.marks ?: MutableStateFlow(MarksSnapshot())
     }
-    val marksSnapshot by marksFlow.collectAsState()
+    val marksSnapshot by marksFlow.collectAsStateWithLifecycle()
     val marks = remember(marksSnapshot, session.sid) {
         marksSnapshot.takeIf { it.ownerSid == null || it.ownerSid == session.sid } ?: MarksSnapshot()
     }
 
-    val sections: JsonObject = userDataRepository?.currentSections?.collectAsState()?.value ?: JsonObject(emptyMap())
+    // 2026-11-30 性能审计（android-11）：工作台数据流改为生命周期感知收集，后台不再因数据推送做组合工作。
+    val sections: JsonObject = userDataRepository?.currentSections?.collectAsStateWithLifecycle()?.value
+        ?: JsonObject(emptyMap())
     val powerSel = remember(sections) {
         (sections["power"] as? JsonObject)
             ?.get("sel")
@@ -234,7 +239,8 @@ fun HomeScreen(
     val powerRow = powerState?.data ?: initialPowerRow.takeIf { effectivePowerSel == initialPowerSel?.trim() }
 
     // ---- 卡片摘要与可定位条目 ----------------------------------------------------
-    val personal = taskRepository?.snapshot?.collectAsState()?.value
+    // 2026-11-30 性能审计（android-11）：同上，任务快照也只在生命周期可见时收集。
+    val personal = taskRepository?.snapshot?.collectAsStateWithLifecycle()?.value
     val taskState = loads.tasks?.state
     val homeworkState = loads.homework?.state
     val hwItems = remember(personal, today) {
@@ -556,7 +562,9 @@ internal fun HomeTodayCoursesCard(
                 if (highlightedCourse != null) {
                     HomeCourseHighlight(highlightedCourse, nowMillis) { onCourse(highlightedCourse) }
                 }
-                val remaining = todayCourses.filterNot { it === todayHighlight }
+                // 未上完的课排在前面，已上完的课沉底并以删除线 + 浅色展示。
+                val remaining = HomeWorkbenchLogic.courseCardOrder(todayCourses)
+                    .filterNot { it === todayHighlight }
                 if (remaining.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         remaining.forEachIndexed { index, sessionInfo ->
@@ -582,6 +590,8 @@ internal fun HomeTodayCoursesCard(
 /** 单节课程行：时间、课程名、节次、教室和实时状态。 */
 @Composable
 private fun CourseRow(sessionInfo: SessionInfo, nowMillis: Long, isNext: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val done = sessionInfo.state == SessionState.DONE
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -591,7 +601,7 @@ private fun CourseRow(sessionInfo: SessionInfo, nowMillis: Long, isNext: Boolean
         Text(
             text = sessionInfo.startText,
             style = CtText.label,
-            color = MaterialTheme.colorScheme.primary,
+            color = if (done) scheme.onSurfaceVariant else scheme.primary,
             // 大字体 1.3x 下时间不换行（旧实现固定 46dp 会截断）：至少保留最小宽度，宽度随字号自然增长。
             maxLines = 1,
             softWrap = false,
@@ -602,14 +612,16 @@ private fun CourseRow(sessionInfo: SessionInfo, nowMillis: Long, isNext: Boolean
             Text(
                 text = sessionInfo.name,
                 style = CtText.body,
-                color = MaterialTheme.colorScheme.onSurface,
+                // 已上完：标题删除线 + 浅色（onSurfaceVariant），与作业/待办的完成态一致。
+                color = if (done) scheme.onSurfaceVariant else scheme.onSurface,
+                textDecoration = if (done) TextDecoration.LineThrough else null,
             )
             Text(
                 text = listOf(sessionInfo.span, sessionInfo.fullRoom)
                     .filter { it.isNotBlank() }
                     .joinToString(" · "),
                 style = CtText.caption,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = scheme.onSurfaceVariant,
             )
         }
         if (sessionInfo.state == SessionState.ONGOING || isNext) {

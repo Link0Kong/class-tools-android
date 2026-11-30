@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -121,106 +122,126 @@ fun CampusMapScreen(
             .onFailure { CtToastBus.show("无法打开浏览器") }
     }
 
-    val webView = remember(context) {
-        WebView(context).apply {
-            // 旧 WebView 在 WRAP_CONTENT 下会把页面根节点高度算成零。
-            layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
-            // 部分旧 WebView 的硬件层无法显示 Canvas，保留软件绘制。
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-            settings.javaScriptEnabled = true
-            settings.allowFileAccess = false // android_asset 仍可访问。
-            settings.allowContentAccess = false
-            settings.builtInZoomControls = false
-            settings.displayZoomControls = false
-            settings.useWideViewPort = true
-            webViewClient = object : WebViewClient() {
-                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                    if (url == currentUrl) loading = true
-                }
+    // 2026-11-30 性能审计（android-16）：WebView 内核初始化+软渲染层不再在首帧组合期同步创建
+    // （原 remember(context) 内 new WebView 会阻塞地图页首帧）。现在先让页面骨架/进度条上屏，
+    // 下一帧再在主线程创建并挂载（WebView 必须主线程创建，不能真正后台化）。
+    // 软件层 LAYER_TYPE_SOFTWARE 保留：旧 WebView 硬件层 Canvas 渲染异常的兼容兜底，需真机回归后
+    // 才可评估改为默认硬件层（见 perf-audit/_fix/android-w2.json 的 deferred）。
+    var webView by remember { mutableStateOf<WebView?>(null) }
 
-                override fun onPageFinished(view: WebView, url: String) {
-                    if (url != currentUrl) return
-                    view.evaluateJavascript(EmbeddedFeedbackScript, null)
-                    listOf(0L, 150L, 600L, 1800L, 4500L).forEach { wait ->
-                        view.postDelayed({
-                            if (url == currentUrl && loading) {
-                                view.evaluateJavascript(themeScript(currentDark) + READY_SCRIPT) { ready ->
-                                    if (url == currentUrl && ready == "true") loading = false
-                                }
+    fun createCampusWebView(): WebView = WebView(context).apply {
+        // 旧 WebView 在 WRAP_CONTENT 下会把页面根节点高度算成零。
+        layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+        // 部分旧 WebView 的硬件层无法显示 Canvas，保留软件绘制。
+        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+        settings.javaScriptEnabled = true
+        settings.allowFileAccess = false // android_asset 仍可访问。
+        settings.allowContentAccess = false
+        settings.builtInZoomControls = false
+        settings.displayZoomControls = false
+        settings.useWideViewPort = true
+        webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                if (url == currentUrl) loading = true
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                if (url != currentUrl) return
+                view.evaluateJavascript(EmbeddedFeedbackScript, null)
+                listOf(0L, 150L, 600L, 1800L, 4500L).forEach { wait ->
+                    view.postDelayed({
+                        if (url == currentUrl && loading) {
+                            view.evaluateJavascript(themeScript(currentDark) + READY_SCRIPT) { ready ->
+                                if (url == currentUrl && ready == "true") loading = false
                             }
-                        }, wait)
-                    }
+                        }
+                    }, wait)
                 }
+            }
 
-                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                    val failedUrl = request.url.toString()
-                    if (request.isForMainFrame && failedUrl == currentUrl) advanceFallback(failedUrl)
-                }
+            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                val failedUrl = request.url.toString()
+                if (request.isForMainFrame && failedUrl == currentUrl) advanceFallback(failedUrl)
+            }
 
-                override fun onReceivedHttpError(
-                    view: WebView,
-                    request: WebResourceRequest,
-                    errorResponse: WebResourceResponse,
-                ) {
-                    val failedUrl = request.url.toString()
-                    if (request.isForMainFrame && failedUrl == currentUrl) advanceFallback(failedUrl)
-                }
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: WebResourceResponse,
+            ) {
+                val failedUrl = request.url.toString()
+                if (request.isForMainFrame && failedUrl == currentUrl) advanceFallback(failedUrl)
+            }
 
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                    if (request.url.toString() == currentUrl) return false
-                    if (request.isForMainFrame && request.url.scheme in listOf("https", "http")) {
-                        openBrowser(request.url)
-                    }
-                    return true
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (request.url.toString() == currentUrl) return false
+                if (request.isForMainFrame && request.url.scheme in listOf("https", "http")) {
+                    openBrowser(request.url)
                 }
+                return true
             }
         }
     }
 
+    LaunchedEffect(context) {
+        // 等地图页首帧画完再创建 WebView（仍主线程，但不再占地图页首帧）。
+        withFrameNanos { }
+        if (webView == null) webView = createCampusWebView()
+    }
+
     LaunchedEffect(webView, url) {
+        val view = webView ?: return@LaunchedEffect
         if (url == null) {
-            webView.stopLoading()
+            view.stopLoading()
             return@LaunchedEffect
         }
         loading = true
-        webView.loadUrl(url)
+        view.loadUrl(url)
         delay(9_000)
         if (loading && url == currentUrl) advanceFallback(url)
     }
     LaunchedEffect(webView, dark, loading) {
-        webView.setBackgroundColor(Color.parseColor(if (dark) "#1C2823" else "#EDF1E7"))
-        if (!loading && source != MapSource.STATIC) webView.evaluateJavascript(themeScript(dark), null)
+        val view = webView ?: return@LaunchedEffect
+        view.setBackgroundColor(Color.parseColor(if (dark) "#1C2823" else "#EDF1E7"))
+        if (!loading && source != MapSource.STATIC) view.evaluateJavascript(themeScript(dark), null)
     }
 
     DisposableEffect(webView, lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> webView.onResume()
-                Lifecycle.Event.ON_PAUSE -> webView.onPause()
-                else -> Unit
+        val view = webView
+        if (view == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> view.onResume()
+                    Lifecycle.Event.ON_PAUSE -> view.onPause()
+                    else -> Unit
+                }
             }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     DisposableEffect(webView) {
+        val view = webView
         onDispose {
-            webView.stopLoading()
-            webView.destroy()
+            view?.stopLoading()
+            view?.destroy()
         }
     }
-    var dismissing by remember(webView) { mutableStateOf(false) }
+    var dismissing by remember { mutableStateOf(false) }
     fun handleBack() {
+        val view = webView
         if (dismissing) return
-        if (source == MapSource.STATIC || loading) {
+        if (view == null || source == MapSource.STATIC || loading) {
             closeMap()
             return
         }
         dismissing = true
         val backUrl = currentUrl
-        webView.evaluateJavascript(DISMISS_SCRIPT) { closed ->
+        view.evaluateJavascript(DISMISS_SCRIPT) { closed ->
             dismissing = false
-            if (closed != "true" && webView.isAttachedToWindow && currentUrl == backUrl) closeMap()
+            if (closed != "true" && view.isAttachedToWindow && currentUrl == backUrl) closeMap()
         }
     }
     BackHandler(enabled = isPageActive, onBack = ::handleBack)
@@ -266,7 +287,9 @@ fun CampusMapScreen(
             )
         } else {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
+                webView?.let { view ->
+                    AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+                }
                 if (loading) {
                     LinearProgressIndicator(
                         modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp),

@@ -73,6 +73,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -267,10 +270,16 @@ fun HomeworkScreen(
         }
     }
 
-    val nowMillis by produceState(System.currentTimeMillis(), reloadToken) {
-        while (true) {
-            value = System.currentTimeMillis()
-            delay(60_000L)
+    // 2026-11-30 性能审计（android-15）：状态文案每分钟随真实时间走，但只在页面可见（RESUMED）时
+    // 计时，退后台/被其他页面覆盖后不再每分钟唤醒；节拍对齐整分钟，减少漂移。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val nowMillis by produceState(System.currentTimeMillis(), lifecycleOwner, reloadToken) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val now = System.currentTimeMillis()
+                value = now
+                delay(HOMEWORK_CLOCK_TICK_MS - now % HOMEWORK_CLOCK_TICK_MS)
+            }
         }
     }
     val attachments = remember(rows) { rows.associate { it.id to HomeworkAttachments.parse(it.attachments) } }
@@ -743,6 +752,9 @@ private fun HomeworkDetailPage(
 
 /** 页面内部阶段（四态中的加载/错误两态由它承载）。 */
 private enum class Phase { LOADING, READY, FAILED }
+
+/** 「N 分钟后 / 24h 截止」等状态文案的刷新节拍（android-15：分钟对齐 + 仅前台可见时计时）。 */
+private const val HOMEWORK_CLOCK_TICK_MS = 60_000L
 
 
 

@@ -8,10 +8,13 @@ import android.net.Uri
 import androidx.core.content.edit
 import androidx.compose.runtime.staticCompositionLocalOf
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -46,7 +49,12 @@ class BackgroundStore(context: Context) {
     /** 已解码的背景位图（null = 当前不是自定义图片 / 文件丢失）。 */
     private val _bitmap = MutableStateFlow<Bitmap?>(null)
     private val imageAccess = Mutex()
-    private var decodedFile: String? = null
+
+    /** 已解码位图对应的（文件名 + 模糊档是否>0）键；变化时重解码（android-13）。 */
+    private var decodedKey: String? = null
+
+    /** 进程级：模糊档跨 0 时后台重解码（跟随 Store 生命周期，不持有 Activity）。 */
+    private val imageScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** 背景位图（背景层订阅；切换/删除时自动更新）。 */
     val bitmap: StateFlow<Bitmap?> = _bitmap.asStateFlow()
@@ -89,10 +97,15 @@ class BackgroundStore(context: Context) {
 
     /** 调整自定义图片的模糊半径（0..40dp）。 */
     fun setCustomBlur(blur: Int) {
+        val previous = _selection.value.customBlur
         val next = _selection.value.copy(
             customBlur = blur.coerceIn(CtBackgroundSelection.MIN_CUSTOM_BLUR, CtBackgroundSelection.MAX_CUSTOM_BLUR),
         )
         persist(next)
+        // android-13：模糊档跨过 0 时解码目标尺寸变化（模糊档按半屏长边解码），后台重解码一次。
+        if ((previous > 0) != (next.customBlur > 0)) {
+            imageScope.launch { reloadBitmapForCurrentSelection() }
+        }
     }
 
     /** 滑杆拖动中的实时预览：只改内存，不写盘；松手再由 [setCustomBlur] 持久化。 */
@@ -138,8 +151,11 @@ class BackgroundStore(context: Context) {
             file = file.name,
             blur = _selection.value.customBlur,
         )
-        decodedFile = file.name
-        _bitmap.value = decoded.first
+        // android-13：落盘的压缩图（长边 ≤2048）再按「当前屏幕/模糊档」解码一次作为常驻位图，
+        // 避免导入路径把 2048 长边 ARGB_8888（约 9–13MB）直接常驻内存。
+        decoded.first.recycle()
+        decodedKey = decodeKeyOf(file.name, blurred = next.customBlur > 0)
+        _bitmap.value = decodeFile(file, blurred = next.customBlur > 0)
         persist(next)
         return true
     }
@@ -155,18 +171,29 @@ class BackgroundStore(context: Context) {
             persist(CtBackgroundSelection.withoutImage(_selection.value))
             // Compose 的上一帧可能仍持有位图，由运行时在最后一个引用释放后回收。
             _bitmap.value = null
-            decodedFile = null
+            decodedKey = null
         }
     }
 
     /** 主界面和独立工具页共用已经解码的图片。 */
     suspend fun restoreBitmap() = withContext(Dispatchers.IO) {
-        imageAccess.withLock {
-            val selected = _selection.value
-            if (!selected.hasImage || selected.customImageFile == decodedFile) return@withLock
-            _bitmap.value = decodeFile(imageFile(selected))
-            decodedFile = selected.customImageFile
-        }
+        imageAccess.withLock { reloadBitmapLocked() }
+    }
+
+    /** 按当前选择（文件 + 模糊档）重新解码常驻位图；键未变化时直接复用。 */
+    private suspend fun reloadBitmapForCurrentSelection() = withContext(Dispatchers.IO) {
+        imageAccess.withLock { reloadBitmapLocked() }
+    }
+
+    private fun reloadBitmapLocked() {
+        val selected = _selection.value
+        if (!selected.hasImage) return
+        val file = imageFile(selected) ?: return
+        val blurred = selected.customBlur > 0
+        val key = decodeKeyOf(file.name, blurred)
+        if (key == decodedKey) return
+        _bitmap.value = decodeFile(file, blurred)
+        decodedKey = key
     }
 
     private fun persist(next: CtBackgroundSelection) {
@@ -225,15 +252,53 @@ class BackgroundStore(context: Context) {
         }
     }.getOrNull()
 
-    /** 从私有目录解码（降采样到屏幕需要的尺寸，避免整张 2048 常驻）。 */
-    private fun decodeFile(file: File?): Bitmap? {
+    /**
+     * 从私有目录解码（2026-11-30 性能审计 android-13：按显示尺寸降采样，避免整张 2048 长边常驻）。
+     *
+     * - 背景以 `ContentScale.Crop` 铺满全屏，且默认叠加 RenderEffect 模糊：模糊档下细节不可见，
+     *   解码长边取「屏幕长边的一半」即可（inSampleSize 只按 2 的幂，实际允许落在目标 1/2~1 倍之间）；
+     * - 用户把模糊关到 0（要清晰原图）时，保守取「不小于屏幕长边」的采样，不牺牲清晰度；
+     * - 上限定为 [CtBackgroundImage.MAX_LONG_EDGE]（落盘压缩图本身不会更大）。
+     */
+    private fun decodeFile(file: File?, blurred: Boolean): Bitmap? {
         if (file == null || !file.isFile) return null
         return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
             // ARGB_8888：RenderEffect 模糊在 565 上会有色带；背景只持一份，内存可控。
-            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSizeFor(longEdge, blurred)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
             BitmapFactory.decodeFile(file.absolutePath, opts)
         }.getOrNull()
     }
+
+    /** 解码目标长边（px）：屏幕长边；模糊档减半。夹在 [720, MAX_LONG_EDGE] 之间。 */
+    private fun desiredLongEdge(blurred: Boolean): Int {
+        val metrics = appContext.resources.displayMetrics
+        val screenLong = maxOf(metrics.widthPixels, metrics.heightPixels)
+            .takeIf { it > 0 } ?: CtBackgroundImage.MAX_LONG_EDGE
+        val target = if (blurred) screenLong / 2 else screenLong
+        return target.coerceIn(720, CtBackgroundImage.MAX_LONG_EDGE)
+    }
+
+    private fun sampleSizeFor(longEdge: Int, blurred: Boolean): Int {
+        if (longEdge <= 0) return 1
+        val target = desiredLongEdge(blurred)
+        var sample = 1
+        if (blurred) {
+            // 模糊档：允许解到目标的一半（最坏 2 倍缩放进屏幕，模糊后不可见）。
+            while (longEdge / sample > target) sample *= 2
+        } else {
+            // 不模糊：解码长边不小于屏幕长边（2 的幂只取更保守的一档，保证清晰度）。
+            while (longEdge / (sample * 2) >= target) sample *= 2
+        }
+        return sample
+    }
+
+    private fun decodeKeyOf(fileName: String?, blurred: Boolean): String = "$fileName|$blurred"
 
     companion object {
         /** 偏好文件名（与外观偏好同层，禁止改名）。 */

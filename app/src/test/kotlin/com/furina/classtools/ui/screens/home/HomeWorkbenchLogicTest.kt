@@ -231,6 +231,44 @@ class HomeWorkbenchLogicTest {
         assertTrue(HomeWorkbenchLogic.hasOngoing(plan))
         assertFalse(HomeWorkbenchLogic.hasOngoing(null))
     }
+
+    @Test
+    fun courseCardOrder_putsDoneCoursesLastKeepingTimeOrder() {
+        val done1 = course("早课", startAt = now - 7_200_000L, state = SessionState.DONE)
+        val ongoing = course("数据结构", startAt = now - 600_000L, state = SessionState.ONGOING)
+        val done2 = course("午课", startAt = now - 3_600_000L, state = SessionState.DONE)
+        val next = course("英语", startAt = now + 1_800_000L, state = SessionState.NEXT)
+
+        assertEquals(
+            listOf("数据结构", "英语", "早课", "午课"),
+            HomeWorkbenchLogic.courseCardOrder(listOf(done1, ongoing, done2, next)).map { it.name },
+        )
+        // 没有已上完的课时保持原顺序（原列表即时间顺序）。
+        assertEquals(
+            listOf("数据结构", "英语"),
+            HomeWorkbenchLogic.courseCardOrder(listOf(ongoing, next)).map { it.name },
+        )
+        assertTrue(HomeWorkbenchLogic.courseCardOrder(emptyList()).isEmpty())
+    }
+
+    private fun course(
+        name: String,
+        startAt: Long,
+        state: SessionState,
+    ): SessionInfo = SessionInfo(
+        name = name,
+        room = "明理楼",
+        start = 1,
+        end = 2,
+        startText = "08:10",
+        endText = "09:40",
+        span = "第 1-2 节",
+        startAt = startAt,
+        endAt = startAt + 3_600_000L,
+        state = state,
+        dayOffset = 0,
+        label = "今天",
+    )
 }
 
 

@@ -12,6 +12,9 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+/** 推送诊断在首屏窗口之后的额外延迟（android-05：进程启动约 8s 后再上报，避开首屏请求窗口）。 */
+private const val PUSH_DIAG_DEFER_MS = 6_000L
+
 /**
  * 推送状态诊断（本机读取 + 可选上报）。
  *
@@ -137,6 +140,8 @@ object PushStatusDiag {
     ) {
         val appContext = context.applicationContext
         scope.launch(Dispatchers.Default) {
+            // android-05：推送诊断不是首屏必需，也走同一 API 网关；冷启动时让路首屏数据（进程启动约 8s 后）。
+            com.furina.classtools.perf.StartupWindow.awaitFirstScreenWindow(PUSH_DIAG_DEFER_MS)
             repeat(attempts.coerceAtLeast(1)) {
                 val current = session()
                 val sid = current?.sid?.trim().orEmpty()

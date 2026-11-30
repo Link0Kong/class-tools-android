@@ -504,8 +504,9 @@ class DefaultUserDataRepository(
     private suspend fun persistApplied(merged: JsonObject, retain: Map<String, JsonElement> = emptyMap()) {
         val sid = sidOrNull()
         val sections = JsonObject(UserdataV6.sectionsOf(merged) + retain)
-        local.writeCache(merged)
-        local.writeCurrent(sections)
+        // 2026-11-30 性能审计（android-14）：cache/current 合并为一次「读整文件 + 写整文件」，
+        // 不再逐块 readFileBlocking + 整文件重写两遍（写放大 / 双份 JSON 各写一次）。
+        local.writeCacheAndCurrent(merged, sections)
         if (sid != sidOrNull()) return
         sectionsSid = sid
         publish(sections)

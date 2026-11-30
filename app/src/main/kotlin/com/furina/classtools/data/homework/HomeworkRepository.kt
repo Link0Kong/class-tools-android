@@ -5,8 +5,10 @@ import com.furina.classtools.data.network.ApiResult
 import com.furina.classtools.data.network.NetJson
 import com.furina.classtools.data.network.asObjectOrNull
 import com.furina.classtools.data.network.parseJsonOrNull
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.contentOrNull
@@ -59,23 +61,29 @@ class DefaultHomeworkRepository(
     private var lastFetchAt: Long = 0L
     private var loadedOnce = false
 
-    override suspend fun load(force: Boolean): HomeworkLoadResult = mutex.withLock {
-        if (!force && loadedOnce && clock() - lastFetchAt < ttlMs) {
-            return@withLock HomeworkLoadResult.Success(cache, fromCache = true)
-        }
-        return@withLock when (val result = api.get(HOMEWORK_PATH)) {
-            is ApiResult.Failure -> {
-                fallback(result.error.displayMessage)
+    /**
+     * 2026-11-30 性能审计（android-07）：网络响应 JSON 解析与缓存整理切到
+     * [Dispatchers.Default]，不再占首屏主线程（与 NoticesRepository 同一写法）。
+     */
+    override suspend fun load(force: Boolean): HomeworkLoadResult = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            if (!force && loadedOnce && clock() - lastFetchAt < ttlMs) {
+                return@withLock HomeworkLoadResult.Success(cache, fromCache = true)
             }
-            is ApiResult.Success -> {
-                val rows = parseRows(json, result.value)
-                if (rows == null) {
-                    fallback("作业数据格式异常")
-                } else {
-                    cache = rows
-                    loadedOnce = true
-                    lastFetchAt = clock()
-                    HomeworkLoadResult.Success(rows, fromCache = false)
+            return@withLock when (val result = api.get(HOMEWORK_PATH)) {
+                is ApiResult.Failure -> {
+                    fallback(result.error.displayMessage)
+                }
+                is ApiResult.Success -> {
+                    val rows = parseRows(json, result.value)
+                    if (rows == null) {
+                        fallback("作业数据格式异常")
+                    } else {
+                        cache = rows
+                        loadedOnce = true
+                        lastFetchAt = clock()
+                        HomeworkLoadResult.Success(rows, fromCache = false)
+                    }
                 }
             }
         }

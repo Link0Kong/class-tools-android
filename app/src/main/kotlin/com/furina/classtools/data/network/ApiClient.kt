@@ -3,7 +3,9 @@ package com.furina.classtools.data.network
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -251,9 +253,16 @@ class ApiClient(
         }
     }
 
-    private fun ApiResult<String>.flatMapJson(): ApiResult<JsonElement> = when (this) {
+    /**
+     * 解析响应 JSON。
+     *
+     * 2026-11-30 性能审计（android-07）：解析放到 [Dispatchers.Default] 执行，
+     * 避免首屏数据在调用方（常见为 Compose `rememberCoroutineScope` = Main）主线程解析。
+     * 网络 IO 仍在 [OkHttpTransport] 的 IO 线程；本方法只负责把「字节 → JSON 树」的 CPU 工作移出主线程。
+     */
+    private suspend fun ApiResult<String>.flatMapJson(): ApiResult<JsonElement> = when (this) {
         is ApiResult.Failure -> ApiResult.Failure(error)
-        is ApiResult.Success -> {
+        is ApiResult.Success -> withContext(Dispatchers.Default) {
             val parsed = parseJsonOrNull(json, value)
             if (parsed == null) {
                 ApiResult.Failure(ApiError.Parse("响应不是合法 JSON"))

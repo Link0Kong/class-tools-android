@@ -64,10 +64,19 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         com.furina.classtools.data.reminder.CourseActivities.expire(applicationContext)
-        ReminderRuntime.scheduleCourseAt(applicationContext, System.currentTimeMillis())
+        // 2026-11-30 性能审计（android-12）：回前台（含权限弹窗 / 相册选择返回）会非常频繁触发
+        // 课程扫描；60s 内只入队一次（调度层另有固定唯一任务名 + REPLACE 去重）。
+        val now = System.currentTimeMillis()
+        if (now - lastCourseScanAt >= COURSE_SCAN_DEBOUNCE_MS) {
+            lastCourseScanAt = now
+            ReminderRuntime.scheduleCourseAt(applicationContext, now)
+        }
         // 访问统计：回前台补报一次（同一账号同一小时 reporter 内部去重，失败静默）。
         runCatching { (application as ClassToolsApp).container.reportVisitOnResume() }
     }
+
+    /** 上次入队课程扫描的时间（毫秒；仅本 Activity 实例内去重，进程内首次 resume 必触发）。 */
+    private var lastCourseScanAt = 0L
 
     /**
      * 音量键翻页（DESIGN §4.9）：播放器通过 [VolumeKeyBridge] 注册处理者；
@@ -152,6 +161,9 @@ class MainActivity : ComponentActivity() {
         internal const val WIDGET_ACTION = "com.furina.classtools.widget.OPEN."
         internal const val CARD_FOCUS = "com.furina.classtools.card.FOCUS"
         internal const val CARD_ACCOUNT = "com.furina.classtools.card.ACCOUNT"
+
+        /** 回前台课程扫描去抖窗口（毫秒；android-12）。 */
+        private const val COURSE_SCAN_DEBOUNCE_MS = 60_000L
     }
 
     /**

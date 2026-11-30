@@ -142,15 +142,31 @@ object ReminderRuntime {
         scheduleCourseAt(context, System.currentTimeMillis())
     }
 
+    /**
+     * 立即（delay=0）课程扫描的固定唯一任务名。
+     *
+     * 2026-11-30 性能审计（android-12）：以前每次回前台都用 `course_boundary_<毫秒时间戳>` 作为
+     * 唯一名，[ExistingWorkPolicy.KEEP] 形同虚设 —— 每次 onResume 都会新增一条 WorkManager 任务
+     * （DB 写 + 约 1s 后重复扫描）。现在 delay=0 的「立即扫描」统一复用本名字 + REPLACE，
+     * 真正需要按边界时刻唤醒的（delay>0）仍按时间戳命名。
+     */
+    private const val COURSE_NOW_WORK_NAME = "ct_reminder_course_now"
+
     /** Each wakeup re-reads the timetable/settings. It never replays a stored course notification. */
     fun scheduleCourseAt(context: Context, atMillis: Long) {
-        val delay = (atMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+        val now = System.currentTimeMillis()
+        val delay = (atMillis - now).coerceAtLeast(0L)
         val request = OneTimeWorkRequestBuilder<ReminderWorker>()
             .setInitialDelay(delay, TimeUnit.MILLISECONDS)
             .setInputData(androidx.work.workDataOf(COURSE_BOUNDARY to true))
             .addTag(COURSE_WORK_TAG)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork("${COURSE_WORK_TAG}_$atMillis", ExistingWorkPolicy.KEEP, request)
+        val immediate = delay == 0L
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            if (immediate) COURSE_NOW_WORK_NAME else "${COURSE_WORK_TAG}_$atMillis",
+            if (immediate) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+            request,
+        )
     }
 }
 

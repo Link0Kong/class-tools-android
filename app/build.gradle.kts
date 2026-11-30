@@ -245,6 +245,11 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // 2026-11-30 性能审计（android-20）：发布 APK 只保留真机 ABI（arm64 + armeabi-v7a），
+            // 去掉模拟器用 x86/x86_64（约 -129KB）。debug 不裁剪，模拟器/本地调试仍用 4 ABI。
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
             // 只在 keystore.properties 存在时使用正式签名；缺失时保持未签名（不静默回退 debug 签名，
             // 避免把 debug 签名的包当发布包分发；构建/发布脚本应显式校验）。
             signingConfigs.findByName("release")?.let { signingConfig = it }
@@ -282,11 +287,27 @@ android {
         shaders = false
     }
 
+    // 2026-11-30 性能审计（android-19）：locale 裁剪。
+    // appcompat / OPPO OAuth SDK 带入 135 种语言配置（resources.arsc 里大部分与产品无关）；
+    // App 自身仅中文，保留 zh（含 zh-rCN/zh-rTW 等变体）+ en 兜底，切系统语言仍回退默认中文。
+    // AGP 9 起 resConfigs 由 androidResources.localeFilters 取代（AGP 9.5.1 已支持）。
+    androidResources {
+        localeFilters.addAll(listOf("zh", "en"))
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    // 2026-11-30 性能审计（android-18）：OPPO OAuth SDK 的断网/错误页插画。
+    // account-oauth-web-sdk（Maven，AAR 在 Gradle 缓存，不在本仓）打包 44 张多密度 PNG 共约 724KB，
+    // 其中 4 组插画在 6 个密度桶合计约 719KB。SDK 同时提供 drawable-anydpi-v24/*.xml 矢量版本，
+    // 而 Android 资源规则「anydpi 覆盖所有密度」+ 本 App minSdk=26 → 这些密度 PNG 永不参与渲染，
+    // 只是被资源合并打入 APK。这里用 app 级同名资源覆盖 6 个密度桶（见 res/drawable-*-dpi/
+    // ac_oauth_web_*.png 的 1×1 占位图），使合并产物以 App 占位图替换 AAR 大图（约 -0.7MB）；
+    // 运行时仍使用 AAR 的 anydpi-v24 矢量插画，UI 观感不变。真机 ColorOS OAuth 断网页需回归（deferred）。
 }
 
 /**

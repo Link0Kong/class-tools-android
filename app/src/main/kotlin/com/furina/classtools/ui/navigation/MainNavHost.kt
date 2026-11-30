@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.furina.classtools.data.tasks.importedHomeworkIds
@@ -75,6 +76,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.createGraph
 import androidx.navigation.navArgument
 import com.furina.classtools.AppContainer
 import com.furina.classtools.data.calendar.CalendarEvent
@@ -208,8 +210,9 @@ fun MainNavHost(
     val rootView = LocalView.current
     val scope = rememberCoroutineScope()
 
-    val sections by container.userDataRepository.currentSections.collectAsStateWithLifecycle()
-    val quickToolIds = remember(sections) { HomeToolsEditor.read(sections) }
+    // 2026-11-30 性能审计（android-09）：userdata sections 不再在 MainNavHost 顶层收集
+    // （RootTabs 曾收到未使用的 sections 参数，任一 section 变更都会重组整根宿主并连带重建导航图）；
+    // 收集下沉到真正使用它的 RootTabs，quickToolIds 也在那里按 sections 计算。
     val homeToolsEdit = rememberHomeToolsEditSession(session, container.userDataRepository)
 
     // 云同步开关状态（我的页展示/切换）。
@@ -222,6 +225,8 @@ fun MainNavHost(
     LaunchedEffect(lifecycleOwner, session.sid, standaloneTool) {
         if (!standaloneTool) {
             lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                // android-05：回前台刷新在 AppContainer 内做 60s 去抖（权限弹窗/选图/工具页返回
+                // 不再重复拉班级名单+成绩+userdata）；班级名单并让路首屏数据窗口。
                 runCatching { container.refreshCoreData() }.onFailure {
                     if (it is CancellationException) throw it
                 }
@@ -232,7 +237,8 @@ fun MainNavHost(
     // 根页 Pager 状态 hoist 到 NavHost 外层：进入工具页再返回时保持当前 Tab。
     val pagerState = rememberCtTabPagerState(pageCount = TOP_LEVEL_COUNT)
 
-    val currentEntry by navController.currentBackStackEntryAsState()
+    // android-08：currentBackStackEntry 的收集下沉到各 destination 内容（见 ROOT/TOOL/VOTE）。
+    // 此前在 MainNavHost 顶层读取：每次导航都重组整根宿主（并连带重建 builder lambda/NavGraph）。
     val toolTransitionAnchors = remember { ToolTransitionAnchors() }
     var cardReturn by remember { mutableStateOf<ToolCardReturn?>(null) }
     var cardAnimation by remember { mutableStateOf<ToolCardAnimation?>(null) }
@@ -448,12 +454,22 @@ fun MainNavHost(
     Box(modifier = Modifier.fillMaxSize()) {
         com.furina.classtools.ui.components.light.CtLightBackdrop(modifier = Modifier.fillMaxSize())
         CompositionLocalProvider(LocalToolTransitionAnchors provides toolTransitionAnchors) {
-            NavHost(
-                navController = navController,
-                // 独立 ToolActivity 直接以工具页为起点，首帧就是目标内容，SharedView 才不会捕到根页。
-                startDestination = startRoute,
-                modifier = modifier.fillMaxSize(),
+            // 2026-11-30 性能审计（android-08）：NavGraph 只构建一次。
+            // 旧实现把 30+ destination 的 DSL 直接写在 NavHost(builder = ...) 里：builder lambda 每次
+            // 重组都是新实例，且捕获 currentEntry/quickToolIds 等易变值 → 每次导航 / userdata 变更都会
+            // 重建整张导航图。现在用 remember 构建一次 NavGraph 传给 NavHost(graph = ...) 重载；
+            // 动态数据由 destination 内部自行读 container / StateFlow / Compose 状态委托，
+            // 图结构不再随页面数据变化重建（返回栈/深链行为不变）。
+            val navGraph = remember(
+                navController,
+                startRoute,
+                session,
+                standaloneTool,
+                startToolId,
+                startToolPick,
             ) {
+                // 独立 ToolActivity 直接以工具页为起点，首帧就是目标内容，SharedView 才不会捕到根页。
+                navController.createGraph(startDestination = startRoute) {
         composable(
             route = Routes.ROOT,
             // 根页不做位移/缩放（避免和容器变换覆盖层叠成两重动画），但被工具页覆盖时
@@ -468,6 +484,8 @@ fun MainNavHost(
                 BootSplash(coldTarget)
                 return@composable
             }
+            // android-08：只有根页内容订阅返回栈（导航时不再重组整个 MainNavHost / NavGraph）。
+            val currentEntry by navController.currentBackStackEntryAsState()
             val rootActive = currentEntry?.id == entry.id
             BackHandler(enabled = rootActive && homeToolsEdit.isEditing(pagerState.settledPage)) {
                 homeToolsEdit.requestLeave()
@@ -477,10 +495,8 @@ fun MainNavHost(
                 session = session,
                 onSignOut = { fromWorkbench(onSignOut) },
                 pagerState = pagerState,
-                quickToolIds = quickToolIds,
                 homeToolsEdit = homeToolsEdit,
                 rootActive = rootActive,
-                sections = sections,
                 syncEnabled = syncEnabled,
                 onSyncEnabledChange = { enabled ->
                     syncEnabled = enabled
@@ -558,6 +574,8 @@ fun MainNavHost(
             val toolId = entry.arguments?.getString(Routes.TOOL_ARG).orEmpty()
             val pickInTool = entry.arguments?.getBoolean(Routes.TOOL_PICK_ARG) == true
             val focus = entry.arguments?.getString(Routes.FOCUS_ARG)
+            // android-08：工具页内容内订阅返回栈，避免导航时重组 MainNavHost 顶层。
+            val currentEntry by navController.currentBackStackEntryAsState()
             val active = currentEntry?.id == entry.id
             fun back() { popTool(entry.id) }
             BackHandler(enabled = active, onBack = ::back)
@@ -1167,7 +1185,9 @@ fun MainNavHost(
             popExitTransition = { CtPageTransitions.harmonyPopExit() },
         ) { entry ->
             fun back() { popTool(entry.id) }
-            BackHandler(enabled = currentEntry?.id == entry.id, onBack = ::back)
+            // android-08：投票列表内容内订阅返回栈（不重组 MainNavHost 顶层）。
+            val voteActive by navController.currentBackStackEntryAsState()
+            BackHandler(enabled = voteActive?.id == entry.id, onBack = ::back)
             VoteListScreen(
                 repository = container.voteRepository,
                 onBack = ::back,
@@ -1222,6 +1242,12 @@ fun MainNavHost(
             )
         }
             }
+            }
+            NavHost(
+                navController = navController,
+                graph = navGraph,
+                modifier = modifier.fillMaxSize(),
+            )
         }
         if (!standaloneTool) {
             val animation = cardAnimation
@@ -1263,10 +1289,8 @@ private fun RootTabs(
     session: Session,
     onSignOut: () -> Unit,
     pagerState: PagerState,
-    quickToolIds: List<String>,
     homeToolsEdit: HomeToolsEditSession,
     rootActive: Boolean,
-    sections: JsonObject,
     syncEnabled: Boolean,
     onSyncEnabledChange: (Boolean) -> Unit,
     onClearLocalCache: () -> Unit,
@@ -1284,6 +1308,15 @@ private fun RootTabs(
     /** 根页发起的分享（我的 → 分享给同学）：交给宿主弹出统一分享层。 */
     onShareCard: (com.furina.classtools.features.share.ShareCardView) -> Unit = {},
 ) {
+    // 2026-11-30 性能审计（android-09）：userdata sections 的收集下沉到真正消费它的根页
+    // （此前由 MainNavHost 收集、RootTabs 收到后完全未使用，任一 section 变更都会重组整根宿主）。
+    // quickToolIds 在这里按 sections 计算，只随常用工具的 section 变化产生新 List。
+    val sections by container.userDataRepository.currentSections.collectAsStateWithLifecycle()
+    val quickToolIds = remember(sections) { HomeToolsEditor.read(sections) }
+    // android-01：厂商账号 SDK 只在「我的」页可见时初始化；根页其余部分（工作台/工具页）不触碰。
+    val vendorAccountUi = remember { VendorAccountUi() }
+    val scope = rememberCoroutineScope()
+
     val hazeState = remember { HazeState() }
     val spec = rememberCtAdaptiveSpec()
     val destinations = remember {
@@ -1335,141 +1368,6 @@ private fun RootTabs(
 
     // OPPO PUSH 状态不再在「我的」页展示（用户要求移除 OPPO 通知配置入口）；
     // 服务端推送仍由 AppContainer 内的 OppoPushManager 在启动/会话变化时注册，UI 无入口。
-
-    // OPPO 账号（绑定学号 ≤3 个）：入口仅在已配置账号服务 + **严格 ColorOS 设备**时展示。
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val activity = remember(context) { context.findActivity() }
-    val oppoAccountManager = container.oppoAccountManager
-    val oppoBindingsState by oppoAccountManager.bindingsState.collectAsStateWithLifecycle()
-    var showOppoAccountSheet by remember { mutableStateOf(false) }
-    var oppoAccountBusy by remember { mutableStateOf(false) }
-    val oppoAccountLabel = when (val state = oppoBindingsState) {
-        is OppoBindingsUiState.Ready -> OppoAccountText.bindingsLabel(state.page.count, state.page.max)
-        is OppoBindingsUiState.Loading, is OppoBindingsUiState.Error -> "读取中…"
-        OppoBindingsUiState.Idle -> ""
-    }
-
-    /** 拉取 OPPO 绑定列表（进入「我的」/打开弹层时；失败静默，列表内有「重试」）。 */
-    fun refreshOppoBindings() {
-        if (!oppoAccountManager.bindingsAvailable || session.token.isBlank()) return
-        scope.launch { runCatching { oppoAccountManager.refreshBindings(session.token) } }
-    }
-
-    LaunchedEffect(pagerState.currentPage, showOppoAccountSheet) {
-        // 进入「我的」页或打开账号弹层时刷新一次（1 个轻量请求；失败静默）。
-        if (pagerState.currentPage == 2 || showOppoAccountSheet) refreshOppoBindings()
-    }
-
-    /** 绑定：拉起 OPPO 授权 → `POST /oppo/bind`（带当前班级 token）；结果 Toast（简洁，不写长文）。 */
-    fun bindOppoAccount() {
-        val host = activity ?: run {
-            CtToastBus.show("当前环境不支持 OPPO 账号授权")
-            return
-        }
-        if (oppoAccountBusy) return
-        oppoAccountBusy = true
-        scope.launch {
-            val result = runCatching { oppoAccountManager.bind(host, session.token) }
-                .getOrElse { OppoBindResult.Failure("unexpected", "绑定失败，请重试") }
-            oppoAccountBusy = false
-            val message = when (result) {
-                is OppoBindResult.Success -> "已绑定 OPPO 账号"
-                is OppoBindResult.Limit -> result.message
-                is OppoBindResult.BoundElsewhere -> "该 OPPO 账号已绑定其他学号"
-                is OppoBindResult.Failure -> result.message
-            }
-            CtToastBus.show(message)
-        }
-    }
-
-    /** 解绑：`POST /oppo/unbind`；成功后列表自动刷新。 */
-    fun unbindOppoAccount(bindingId: Long) {
-        if (oppoAccountBusy) return
-        oppoAccountBusy = true
-        scope.launch {
-            val result = runCatching { oppoAccountManager.unbind(session.token, bindingId) }
-                .getOrElse { OppoUnbindResult.Failure("unexpected", "解绑失败，请重试") }
-            oppoAccountBusy = false
-            val message = when (result) {
-                is OppoUnbindResult.Success -> "已解绑"
-                is OppoUnbindResult.Failure -> result.message
-            }
-            CtToastBus.show(message)
-        }
-    }
-
-    // ---- 荣耀账号（与 OPPO 同一套绑定/登录契约，路径 /honor/*；授权走 Activity 结果） ----
-    val honorAccountManager = container.honorAccountManager
-    val honorBindingsState by honorAccountManager.bindingsState.collectAsStateWithLifecycle()
-    var showHonorAccountSheet by remember { mutableStateOf(false) }
-    var honorAccountBusy by remember { mutableStateOf(false) }
-    val honorAccountLabel = when (val state = honorBindingsState) {
-        is OppoBindingsUiState.Ready -> OppoAccountText.bindingsLabel(state.page.count, state.page.max)
-        is OppoBindingsUiState.Loading, is OppoBindingsUiState.Error -> "读取中…"
-        OppoBindingsUiState.Idle -> ""
-    }
-
-    fun refreshHonorBindings() {
-        if (!honorAccountManager.bindingsAvailable || session.token.isBlank()) return
-        scope.launch { runCatching { honorAccountManager.refreshBindings(session.token) } }
-    }
-
-    LaunchedEffect(pagerState.currentPage, showHonorAccountSheet) {
-        if (pagerState.currentPage == 2 || showHonorAccountSheet) refreshHonorBindings()
-    }
-
-    val honorBindLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (!honorAccountBusy) return@rememberLauncherForActivityResult
-        scope.launch {
-            val bindResult = runCatching {
-                honorAccountManager.bind(result.resultCode, result.data, session.token)
-            }.getOrElse { OppoBindResult.Failure("unexpected", "绑定失败，请重试") }
-            honorAccountBusy = false
-            val message = when (bindResult) {
-                is OppoBindResult.Success -> "已绑定荣耀账号"
-                is OppoBindResult.Limit -> bindResult.message
-                is OppoBindResult.BoundElsewhere -> "该荣耀账号已绑定其他学号"
-                is OppoBindResult.Failure -> bindResult.message
-            }
-            CtToastBus.show(message)
-        }
-    }
-
-    fun bindHonorAccount() {
-        val host = activity ?: run {
-            CtToastBus.show("当前环境不支持荣耀账号授权")
-            return
-        }
-        if (honorAccountBusy) return
-        val intent = honorAccountManager.signInIntent(host)
-        if (intent == null) {
-            CtToastBus.show("无法拉起荣耀账号授权")
-            return
-        }
-        honorAccountBusy = true
-        runCatching { honorBindLauncher.launch(intent) }.onFailure {
-            honorAccountBusy = false
-            CtToastBus.show("无法拉起荣耀账号授权")
-        }
-    }
-
-    fun unbindHonorAccount(bindingId: Long) {
-        if (honorAccountBusy) return
-        honorAccountBusy = true
-        scope.launch {
-            val result = runCatching { honorAccountManager.unbind(session.token, bindingId) }
-                .getOrElse { OppoUnbindResult.Failure("unexpected", "解绑失败，请重试") }
-            honorAccountBusy = false
-            val message = when (result) {
-                is OppoUnbindResult.Success -> "已解绑"
-                is OppoUnbindResult.Failure -> result.message
-            }
-            CtToastBus.show(message)
-        }
-    }
 
     val showNotificationPermissionBanner = !notificationGranted && reminderSettings.enabled
     // 沉浸光感是否启用（dock 的玻璃实现二选一：CtLight 材质 or 旧 Haze）。
@@ -1525,17 +1423,31 @@ private fun RootTabs(
                     isPageActive = rootActive && pagerState.settledPage == 1 && !pagerState.isScrollInProgress,
                     onRefresh = {
                         scope.launch {
-                            runCatching { container.userDataRepository.pull(force = true) }
+                            runCatching { container.refreshUserData(force = true) }
                         }
                     },
                 )
 
-                else -> ProfileScreen(
-                    session = session,
+                else -> {
+                    // 2026-11-30 性能审计（android-01）：OPPO/荣耀账号 SDK 管理器 + 设备探测只在
+                    // 「我的」页真正可见时才初始化（HorizontalPager 会预组合相邻页，这里按 currentPage 收口），
+                    // 工作台/工具页首帧不再付出反射 + 厂商 SDK 类加载/构造。
+                    val meContext = LocalContext.current
+                    val meActivity = remember(meContext) { meContext.findActivity() }
+                    if (pagerState.currentPage == 2) {
+                        rememberVendorAccountBindings(
+                            container = container,
+                            session = session,
+                            activity = meActivity,
+                            ui = vendorAccountUi,
+                        )
+                    }
+                    ProfileScreen(
+                        session = session,
                         onSignOut = onSignOut,
                         onRefresh = {
                             scope.launch {
-                                runCatching { container.userDataRepository.pull(force = true) }
+                                runCatching { container.refreshUserData(force = true) }
                                 runCatching { container.marksRepository.refresh(force = true) }
                             }
                         },
@@ -1555,45 +1467,19 @@ private fun RootTabs(
                         },
                         meStats = meStats,
                         reminderStatus = reminderStatus,
-                        oppoAccountAvailable = oppoAccountManager.bindingsAvailable,
-                        oppoAccountLabel = oppoAccountLabel,
-                        onOpenOppoAccount = { showOppoAccountSheet = true },
-                        honorAccountAvailable = honorAccountManager.bindingsAvailable,
-                        honorAccountLabel = honorAccountLabel,
-                        onOpenHonorAccount = { showHonorAccountSheet = true },
+                        oppoAccountAvailable = vendorAccountUi.oppoAvailable,
+                        oppoAccountLabel = vendorAccountUi.oppoLabel,
+                        onOpenOppoAccount = vendorAccountUi::openOppo,
+                        honorAccountAvailable = vendorAccountUi.honorAvailable,
+                        honorAccountLabel = vendorAccountUi.honorLabel,
+                        onOpenHonorAccount = vendorAccountUi::openHonor,
                         onOpenFeedback = onOpenFeedback,
                         onOpenGuide = onOpenGuide,
                     )
+                }
             }
         }
             }
-        }
-
-        // 厂商账号绑定管理弹层（列表/绑定/解绑；入口在「我的 → 账号」）。
-        if (showOppoAccountSheet) {
-            OppoAccountSheet(
-                bindingsState = oppoBindingsState,
-                busy = oppoAccountBusy,
-                maxBindings = (oppoBindingsState as? OppoBindingsUiState.Ready)?.page?.max
-                    ?: OppoAccountText.DEFAULT_MAX_BINDINGS,
-                onDismiss = { if (!oppoAccountBusy) showOppoAccountSheet = false },
-                onRefresh = { refreshOppoBindings() },
-                onBind = { bindOppoAccount() },
-                onUnbind = { binding -> unbindOppoAccount(binding.id) },
-            )
-        }
-        if (showHonorAccountSheet) {
-            OppoAccountSheet(
-                bindingsState = honorBindingsState,
-                busy = honorAccountBusy,
-                maxBindings = (honorBindingsState as? OppoBindingsUiState.Ready)?.page?.max
-                    ?: OppoAccountText.DEFAULT_MAX_BINDINGS,
-                onDismiss = { if (!honorAccountBusy) showHonorAccountSheet = false },
-                onRefresh = { refreshHonorBindings() },
-                onBind = { bindHonorAccount() },
-                onUnbind = { binding -> unbindHonorAccount(binding.id) },
-                providerLabel = "荣耀",
-            )
         }
 
         // 底部安全区：2026-11-20 起**不再画不透明底色** —— App 根已把光场铺到屏幕最底端，
@@ -1612,5 +1498,202 @@ private fun RootTabs(
                 hazeState = null,
             )
         }
+    }
+}
+
+
+/**
+ * 「我的」页厂商账号绑定 UI 状态容器（2026-11-30 性能审计 android-01）。
+ *
+ * 只是 Compose State 容器：真正的 OPPO/荣耀 SDK 管理器与绑定流在 [rememberVendorAccountBindings]
+ * 内按「我的」页可见性懒初始化，工作台/工具页首帧不构造厂商 SDK、不做设备反射探测。
+ */
+private class VendorAccountUi {
+    var oppoAvailable by mutableStateOf(false)
+    var oppoLabel by mutableStateOf("")
+    var honorAvailable by mutableStateOf(false)
+    var honorLabel by mutableStateOf("")
+    var showOppoSheet by mutableStateOf(false)
+    var showHonorSheet by mutableStateOf(false)
+
+    fun openOppo() { showOppoSheet = true }
+    fun openHonor() { showHonorSheet = true }
+}
+
+/**
+ * OPPO / 荣耀账号绑定侧（入口在「我的 → 账号」）：仅当「我的」页可见时组合
+ * （调用方按 `pagerState.currentPage` 收口），首次组合才会访问
+ * `container.oppoAccountManager` / `container.honorAccountManager`（lazy 构造厂商 SDK）。
+ * 行为与原先挂在 RootTabs 顶层时一致：进入页面/打开弹层各刷新一次绑定列表，绑定/解绑走 SDK + ECS。
+ */
+@Composable
+private fun rememberVendorAccountBindings(
+    container: AppContainer,
+    session: Session,
+    activity: android.app.Activity?,
+    ui: VendorAccountUi,
+) {
+    val scope = rememberCoroutineScope()
+
+    // OPPO 账号（绑定学号 ≤3 个）：入口仅在已配置账号服务 + **严格 ColorOS 设备**时展示。
+    val oppoAccountManager = container.oppoAccountManager
+    val oppoBindingsState by oppoAccountManager.bindingsState.collectAsStateWithLifecycle()
+    var oppoAccountBusy by remember { mutableStateOf(false) }
+    val oppoAccountLabel = when (val state = oppoBindingsState) {
+        is OppoBindingsUiState.Ready -> OppoAccountText.bindingsLabel(state.page.count, state.page.max)
+        is OppoBindingsUiState.Loading, is OppoBindingsUiState.Error -> "读取中…"
+        OppoBindingsUiState.Idle -> ""
+    }
+
+    /** 拉取 OPPO 绑定列表（进入「我的」/打开弹层时；失败静默，列表内有「重试」）。 */
+    fun refreshOppoBindings() {
+        if (!oppoAccountManager.bindingsAvailable || session.token.isBlank()) return
+        scope.launch { runCatching { oppoAccountManager.refreshBindings(session.token) } }
+    }
+
+    /** 绑定：拉起 OPPO 授权 → `POST /oppo/bind`（带当前班级 token）；结果 Toast（简洁，不写长文）。 */
+    fun bindOppoAccount() {
+        val host = activity ?: run {
+            CtToastBus.show("当前环境不支持 OPPO 账号授权")
+            return
+        }
+        if (oppoAccountBusy) return
+        oppoAccountBusy = true
+        scope.launch {
+            val result = runCatching { oppoAccountManager.bind(host, session.token) }
+                .getOrElse { OppoBindResult.Failure("unexpected", "绑定失败，请重试") }
+            oppoAccountBusy = false
+            val message = when (result) {
+                is OppoBindResult.Success -> "已绑定 OPPO 账号"
+                is OppoBindResult.Limit -> result.message
+                is OppoBindResult.BoundElsewhere -> "该 OPPO 账号已绑定其他学号"
+                is OppoBindResult.Failure -> result.message
+            }
+            CtToastBus.show(message)
+        }
+    }
+
+    /** 解绑：`POST /oppo/unbind`；成功后列表自动刷新。 */
+    fun unbindOppoAccount(bindingId: Long) {
+        if (oppoAccountBusy) return
+        oppoAccountBusy = true
+        scope.launch {
+            val result = runCatching { oppoAccountManager.unbind(session.token, bindingId) }
+                .getOrElse { OppoUnbindResult.Failure("unexpected", "解绑失败，请重试") }
+            oppoAccountBusy = false
+            val message = when (result) {
+                is OppoUnbindResult.Success -> "已解绑"
+                is OppoUnbindResult.Failure -> result.message
+            }
+            CtToastBus.show(message)
+        }
+    }
+
+    // ---- 荣耀账号（与 OPPO 同一套绑定/登录契约，路径 /honor/*；授权走 Activity 结果） ----
+    val honorAccountManager = container.honorAccountManager
+    val honorBindingsState by honorAccountManager.bindingsState.collectAsStateWithLifecycle()
+    var honorAccountBusy by remember { mutableStateOf(false) }
+    val honorAccountLabel = when (val state = honorBindingsState) {
+        is OppoBindingsUiState.Ready -> OppoAccountText.bindingsLabel(state.page.count, state.page.max)
+        is OppoBindingsUiState.Loading, is OppoBindingsUiState.Error -> "读取中…"
+        OppoBindingsUiState.Idle -> ""
+    }
+
+    fun refreshHonorBindings() {
+        if (!honorAccountManager.bindingsAvailable || session.token.isBlank()) return
+        scope.launch { runCatching { honorAccountManager.refreshBindings(session.token) } }
+    }
+
+    val honorBindLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (!honorAccountBusy) return@rememberLauncherForActivityResult
+        scope.launch {
+            val bindResult = runCatching {
+                honorAccountManager.bind(result.resultCode, result.data, session.token)
+            }.getOrElse { OppoBindResult.Failure("unexpected", "绑定失败，请重试") }
+            honorAccountBusy = false
+            val message = when (bindResult) {
+                is OppoBindResult.Success -> "已绑定荣耀账号"
+                is OppoBindResult.Limit -> bindResult.message
+                is OppoBindResult.BoundElsewhere -> "该荣耀账号已绑定其他学号"
+                is OppoBindResult.Failure -> bindResult.message
+            }
+            CtToastBus.show(message)
+        }
+    }
+
+    fun bindHonorAccount() {
+        val host = activity ?: run {
+            CtToastBus.show("当前环境不支持荣耀账号授权")
+            return
+        }
+        if (honorAccountBusy) return
+        val intent = honorAccountManager.signInIntent(host)
+        if (intent == null) {
+            CtToastBus.show("无法拉起荣耀账号授权")
+            return
+        }
+        honorAccountBusy = true
+        runCatching { honorBindLauncher.launch(intent) }.onFailure {
+            honorAccountBusy = false
+            CtToastBus.show("无法拉起荣耀账号授权")
+        }
+    }
+
+    fun unbindHonorAccount(bindingId: Long) {
+        if (honorAccountBusy) return
+        honorAccountBusy = true
+        scope.launch {
+            val result = runCatching { honorAccountManager.unbind(session.token, bindingId) }
+                .getOrElse { OppoUnbindResult.Failure("unexpected", "解绑失败，请重试") }
+            honorAccountBusy = false
+            val message = when (result) {
+                is OppoUnbindResult.Success -> "已解绑"
+                is OppoUnbindResult.Failure -> result.message
+            }
+            CtToastBus.show(message)
+        }
+    }
+
+    // 绑定状态/可用性回填到 RootTabs 持有的 holder（在 RootTabs 组合作用域读取，保证展示实时更新）。
+    SideEffect {
+        ui.oppoAvailable = oppoAccountManager.bindingsAvailable
+        ui.oppoLabel = oppoAccountLabel
+        ui.honorAvailable = honorAccountManager.bindingsAvailable
+        ui.honorLabel = honorAccountLabel
+    }
+
+    // 进入「我的」页（本函数只在页可见时组合）或打开弹层时刷新一次（1 个轻量请求；失败静默）。
+    LaunchedEffect(Unit) { refreshOppoBindings() }
+    LaunchedEffect(Unit) { refreshHonorBindings() }
+    LaunchedEffect(ui.showOppoSheet) { if (ui.showOppoSheet) refreshOppoBindings() }
+    LaunchedEffect(ui.showHonorSheet) { if (ui.showHonorSheet) refreshHonorBindings() }
+
+    // 厂商账号绑定管理弹层（列表/绑定/解绑；入口在「我的 → 账号」）。
+    if (ui.showOppoSheet) {
+        OppoAccountSheet(
+            bindingsState = oppoBindingsState,
+            busy = oppoAccountBusy,
+            maxBindings = (oppoBindingsState as? OppoBindingsUiState.Ready)?.page?.max
+                ?: OppoAccountText.DEFAULT_MAX_BINDINGS,
+            onDismiss = { if (!oppoAccountBusy) ui.showOppoSheet = false },
+            onRefresh = { refreshOppoBindings() },
+            onBind = { bindOppoAccount() },
+            onUnbind = { binding -> unbindOppoAccount(binding.id) },
+        )
+    }
+    if (ui.showHonorSheet) {
+        OppoAccountSheet(
+            bindingsState = honorBindingsState,
+            busy = honorAccountBusy,
+            maxBindings = (honorBindingsState as? OppoBindingsUiState.Ready)?.page?.max
+                ?: OppoAccountText.DEFAULT_MAX_BINDINGS,
+            onDismiss = { if (!honorAccountBusy) ui.showHonorSheet = false },
+            onRefresh = { refreshHonorBindings() },
+            onBind = { bindHonorAccount() },
+            onUnbind = { binding -> unbindHonorAccount(binding.id) },
+            providerLabel = "荣耀",
+        )
     }
 }

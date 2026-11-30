@@ -42,6 +42,9 @@ import com.furina.classtools.data.update.UpdateRuntime
 import com.furina.classtools.data.update.UpdateVersion
 import com.furina.classtools.ui.theme.ClassToolsTheme
 
+/** 更新检查在首屏窗口之后的额外延迟（android-05：进程启动约 5s 后才发，避开首屏请求窗口）。 */
+private const val UPDATE_CHECK_DEFER_MS = 3_000L
+
 /**
  * 更新弹窗（无状态渲染；状态由 [UpdateManager.dialog] 提供）。
  *
@@ -260,6 +263,9 @@ fun UpdateHost(
         onDispose { manager.detachHost() }
     }
     LaunchedEffect(manager) {
+        // 2026-11-30 性能审计（android-05）：冷启动自动检查让路首屏数据（首帧后再 +3s，即进程启动约 5s）；
+        // 仍是「每次冷启动自动检查一次」，只是不占 0–3s 的首屏请求窗口，弱网失败兜底不变。
+        com.furina.classtools.perf.StartupWindow.awaitFirstScreenWindow(UPDATE_CHECK_DEFER_MS)
         // 冷启动（含会话 Loading / 身份页）就检查；登录后回到首页时弹窗已在栈上（若尚未稍后）。
         manager.checkOnStart()
     }

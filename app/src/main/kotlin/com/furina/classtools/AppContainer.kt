@@ -126,6 +126,14 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import com.furina.classtools.perf.StartupWindow
+
+/** 回前台核心数据刷新去抖窗口（android-05；毫秒）：60s 内重复回前台不重复拉取。 */
+private const val CORE_REFRESH_MIN_GAP_MS = 60_000L
+
+/** 非首屏上报（访问/诊断补报）在首屏窗口之后的额外延迟（android-05；毫秒）。 */
+private const val STARTUP_REPORT_DEFER_MS = 1_000L
 
 /**
  * 极简手工依赖注入容器（不引入 Hilt/Koin，保持构建与运行轻量）。
@@ -178,7 +186,8 @@ class AppContainer(context: Context) {
     internal suspend fun prepareSession(session: Session) = sessionPreparation.withLock {
         if (isSessionPrepared(session)) return@withLock
         updateActiveSession(session)
-        userDataRepository.hydrateFromLocal()
+        // android-07：userdata 本机 JSON 解码/heavy 解析不占主线程（prepareSession 由 UI 主线程调用）。
+        withContext(Dispatchers.Default) { userDataRepository.hydrateFromLocal() }
         if (activeSession != session) return@withLock
         preparedSession = session
         warmReminderCaches()
@@ -214,13 +223,20 @@ class AppContainer(context: Context) {
             com.furina.classtools.data.reminder.UserReminderAlarms.restore(appContext)
         }
         // 启动/登录后在线时补报本机待发的崩溃/诊断队列（契约 §2：启动后补报）。
+        // android-05：诊断补报不是首屏必需，冷启动时让路首屏数据（失败保留队列下次再试）。
         if (session != null && !session.debug && previousSid != session.sid) {
-            appScope.launch { runCatching { clientDiagReporter.drainPending() } }
+            appScope.launch {
+                StartupWindow.awaitFirstScreenWindow(STARTUP_REPORT_DEFER_MS)
+                runCatching { clientDiagReporter.drainPending() }
+            }
         }
         // 访问上报（契约 §3 安卓：启动恢复/登录成功后 best-effort 一次，client=android）。
         // 失败静默（reportOnce 内部吞掉），不影响登录与首屏；debug 会话由 reporter 自行跳过。
         if (session != null && previousSid != session.sid) {
-            appScope.launch { runCatching { visitReporter.reportOnce() } }
+            appScope.launch {
+                StartupWindow.awaitFirstScreenWindow(STARTUP_REPORT_DEFER_MS)
+                runCatching { visitReporter.reportOnce() }
+            }
         }
         // OPPO PUSH：登录 / 切换账号 / token 恢复后，用缓存 RegistrationID 重新上传到当前账号
         // （未登录时 manager 内部跳过，等下次 onSessionChanged；重复上传由幂等门跳过）。
@@ -366,7 +382,8 @@ class AppContainer(context: Context) {
     )
 
     /** 课表登录（rpc/tt_login_enqueue + rpc/tt_login_status；密码只在请求体内存中出现一次）。 */
-    val timetableLoginRepository: TimetableLoginRepository = DefaultTimetableLoginRepository(api = apiClient)
+    /** 懒加载（android-04）：只有课表登录页使用，不占首帧 AppContainer 构造。 */
+    val timetableLoginRepository: TimetableLoginRepository by lazy { DefaultTimetableLoginRepository(api = apiClient) }
 
     // ---------------------------------------------------------------- 诊断 v2.1
 
@@ -425,7 +442,11 @@ class AppContainer(context: Context) {
      */
     fun reportVisitOnResume() {
         if (activeSession == null) return
-        appScope.launch { runCatching { visitReporter.reportOnce() } }
+        appScope.launch {
+            // android-05：访问上报不是首屏必需，冷启动时让路首屏数据；同小时去重保证不丢计数。
+            StartupWindow.awaitFirstScreenWindow(STARTUP_REPORT_DEFER_MS)
+            runCatching { visitReporter.reportOnce() }
+        }
     }
 
     /** 崩溃设备信息快照（启动时算一次；崩溃线程不做系统查询；v2.1 最小化白名单 JSON）。 */
@@ -452,15 +473,18 @@ class AppContainer(context: Context) {
         appScope.launch { runCatching { clientDiagReporter.drainPending() } }
     }
 
-    val powerRepository: PowerRepository = DefaultPowerRepository(api = apiClient)
+    /** 懒加载（android-04）：只有电费页使用，不占首帧 AppContainer 构造。 */
+    val powerRepository: PowerRepository by lazy { DefaultPowerRepository(api = apiClient) }
 
     /**
      * 宿舍目录仓库（E21）：读云端 `power` 表，不在客户端硬编码真实房号。
      *
      * 2026-11-21 修复：此前目录是硬编码常量，一次脱敏把房号换成虚构值后真实宿舍全部无法显示。
      */
-    val powerDirectoryRepository: PowerDirectoryRepository =
+    /** 懒加载（android-04）：只有电费页使用，不占首帧 AppContainer 构造。 */
+    val powerDirectoryRepository: PowerDirectoryRepository by lazy {
         DefaultPowerDirectoryRepository(api = apiClient)
+    }
 
     /** 投票仓库（契约 web/vote/CONTRACT.md；模型不含 sid）。 */
     /** 懒加载：启动首帧不需要投票仓库。 */
@@ -661,13 +685,33 @@ class AppContainer(context: Context) {
     }
 
     /**
+     * 设备能力探测结果缓存（2026-11-30 性能审计 android-01）：
+     * - ColorOS ROM 属性探测（Class.forName 反射 + 3 个系统属性读）；
+     * - 荣耀 `HonorIdSignInManager.isHonorMachine()`（SDK 静态调用）。
+     *
+     * 两者都在 AppContainer 构造后立刻放到后台作用域预探测并缓存；厂商账号管理器
+     * （首次在「我的」页/身份页访问）再用缓存结果，不再占用首帧主线程。探测异常按「不支持」处理。
+     */
+    @Volatile
+    private var colorOsRomProbe: Boolean? = null
+
+    @Volatile
+    private var honorMachineProbe: Boolean? = null
+
+    /** 荣耀 SDK 适配器（进程内单例；后台设备预探测与「我的」页管理器共用，避免重复类加载）。 */
+    private val honorAuthSdk: HonorIdAuthSdk by lazy { HonorIdAuthSdk() }
+
+    private fun honorMachineSdkResult(): Boolean =
+        honorMachineProbe ?: runCatching { honorAuthSdk.isHonorMachine() }.getOrDefault(false)
+            .also { honorMachineProbe = it }
+
+    /**
      * 荣耀账号服务（荣耀账号绑定学号 ≤3 个 + 快捷登录）：
      * - 客户端凭证来自 `app/honor.properties`（BuildConfig；空 = 未配置 → 入口隐藏）；
      * - 客户端只把荣耀 SDK 的 authorizationCode 交给 ECS `/honor` 系列接口，**不自行验证** openId；
      * - 仅荣耀设备展示入口（Build.MANUFACTURER=HONOR 或 SDK isHonorMachine）。
      */
     private val honorAccount = lazy {
-        val authSdk = HonorIdAuthSdk()
         HonorAccountManager(
             config = HonorAccountConfig.of(
                 clientId = BuildConfig.HONOR_ACCOUNT_CLIENT_ID,
@@ -680,10 +724,10 @@ class AppContainer(context: Context) {
                 pathPrefix = "/honor",
                 providerLabel = "荣耀",
             ),
-            auth = authSdk,
+            auth = honorAuthSdk,
             deviceSupported = HonorAccountDeviceSupport.isSupported(
                 manufacturer = android.os.Build.MANUFACTURER,
-                sdkSaysHonorMachine = runCatching { authSdk.isHonorMachine() }.getOrDefault(false),
+                sdkSaysHonorMachine = honorMachineSdkResult(),
             ),
         )
     }
@@ -691,8 +735,11 @@ class AppContainer(context: Context) {
     val oppoAccountManager: OppoAccountManager by oppoAccount
     val honorAccountManager: HonorAccountManager by honorAccount
 
-    /** ColorOS 系系统属性探测（探测异常按「非 ColorOS」处理）。 */
-    internal fun hasColorOsRom(): Boolean = runCatching {
+    /** ColorOS 系系统属性探测（结果缓存；探测异常按「非 ColorOS」处理）。 */
+    internal fun hasColorOsRom(): Boolean =
+        colorOsRomProbe ?: probeColorOsRom().also { colorOsRomProbe = it }
+
+    private fun probeColorOsRom(): Boolean = runCatching {
         val systemProperties = Class.forName("android.os.SystemProperties")
         val get = systemProperties.getMethod("get", String::class.java)
         OppoAccountDeviceSupport.COLOR_OS_ROM_PROPERTIES
@@ -703,6 +750,11 @@ class AppContainer(context: Context) {
     }.getOrDefault(false)
 
     init {
+        // android-01：厂商设备探测放到后台线程并缓存，主线程首帧不再做反射/SDK 静态调用。
+        appScope.launch {
+            colorOsRomProbe = probeColorOsRom()
+            honorMachineProbe = runCatching { honorAuthSdk.isHonorMachine() }.getOrDefault(false)
+        }
         appScope.launch {
             combine(sessionStore.state, userDataRepository.currentSections) { session, sections ->
                 session to sections["tt"]
@@ -774,12 +826,36 @@ class AppContainer(context: Context) {
         classMembersRepository.clear()
     }
 
+    /** 2026-11-30 性能审计（android-05）：回前台核心数据刷新的最小间隔；避免每次 RESUMED（含权限弹窗/
+     *  选图返回、工具页返回）都重发班级名单/成绩/userdata 三个请求。 */
+    private var lastCoreRefreshAt = 0L
+
     /** 刷新主数据（回前台 / 进入主页调用）。失败静默，由页面展示缓存。 */
-    suspend fun refreshCoreData(): Unit = coroutineScope {
+    suspend fun refreshCoreData(force: Boolean = false): Unit = coroutineScope {
+        val now = System.currentTimeMillis()
+        if (!force && lastCoreRefreshAt > 0L && now - lastCoreRefreshAt < CORE_REFRESH_MIN_GAP_MS) {
+            return@coroutineScope
+        }
+        lastCoreRefreshAt = now
         vivoPushManager.retryIfPending()
-        launch { classMembersRepository.load(force = false) }
-        launch { marksRepository.refresh(force = false) }
-        launch { userDataRepository.pull(force = false) }
+        // android-07：首屏数据（班级名单/marks/userdata）的网络响应解析与合并切到 Default，
+        // 调用方（MainNavHost 的 RESUMED LaunchedEffect）通常在主线程，避免主线程解析 JSON。
+        // android-05：班级名单只服务抽签/名单/点名等工具页（6h TTL），不是工作台首屏必需，
+        // 冷启动时让路首屏数据请求；成绩/userdata 仍立即发出。
+        launch(Dispatchers.Default) {
+            StartupWindow.awaitFirstScreenWindow()
+            classMembersRepository.load(force = false)
+        }
+        launch(Dispatchers.Default) { marksRepository.refresh(force = false) }
+        launch(Dispatchers.Default) { userDataRepository.pull(force = false) }
+    }
+
+    /**
+     * 后台拉取 userdata（2026-11-30 性能审计 android-07）：响应 JSON / blob 内层 JSON 的解析
+     * 与合并放到 [Dispatchers.Default]，UI 刷新入口统一走这里，主线程只负责提交状态。
+     */
+    suspend fun refreshUserData(force: Boolean) = withContext(Dispatchers.Default) {
+        userDataRepository.pull(force)
     }
 }
 

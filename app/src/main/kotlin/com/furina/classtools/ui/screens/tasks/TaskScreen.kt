@@ -68,6 +68,19 @@ import androidx.compose.material.icons.rounded.StarBorder
 
 internal val repeats = mapOf("" to "不重复", "daily" to "每天", "weekday" to "工作日", "weekly" to "每周", "monthly" to "每月", "yearly" to "每年")
 
+/** 待办页前台网络轮询间隔（android-15：原 60s，现 5 分钟；进入页面/手动刷新仍立即同步）。 */
+private const val TASK_SYNC_INTERVAL_MS = 300_000L
+
+/** 回前台/快速重进页面时 60s 内不重复触发同步（与仓库 2 分钟级 TTL 去重互补）。 */
+private const val TASK_SYNC_MIN_GAP_MS = 60_000L
+
+/** 无未来提醒时的时钟兜底节拍（仅用于提醒横幅，不驱动任何业务时序）。 */
+private const val CLOCK_IDLE_TICK_MS = 15 * 60_000L
+
+/** 提醒到期后提前 1s 唤醒时钟，避免横幅比到期时刻更早/更晚。 */
+private const val CLOCK_REMINDER_LEAD_MS = 1_000L
+private const val CLOCK_MIN_TICK_MS = 500L
+
 private data class SelectedAiTask(val index: Int, val task: JsonObject)
 
 private fun tasksForView(
@@ -237,12 +250,39 @@ fun TaskScreen(
         repository.edit { list, time -> list + draft(title, time, list) }
         resetQuick()
     }
+    // 2026-11-30 性能审计（android-15）：待办页前台轮询从每 60s 一次网络同步收拢到 5 分钟一次
+    // （进入页面仍有首同步、手动刷新与下拉刷新不变；后台/离开页面由 repeatOnLifecycle 暂停）；
+    // 时钟不再每 15s 唤醒并整页重组，改为「下一条提醒到期/任务数据变化」驱动，提醒横幅时效不变。
     var clock by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val reminderTimes = remember(all) {
+        all.map(::taskReminderTime).filter { it > 0L }.sorted()
+    }
+    var lastTaskSyncAt by remember(repository) { mutableLongStateOf(0L) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, repository) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            launch { while (true) { repository.sync(); firstSyncComplete = true; delay(60_000L) } }
-            while (true) { clock = System.currentTimeMillis(); delay(15_000L) }
+            while (true) {
+                val now = System.currentTimeMillis()
+                if (now - lastTaskSyncAt >= TASK_SYNC_MIN_GAP_MS) {
+                    lastTaskSyncAt = now
+                    repository.sync()
+                    firstSyncComplete = true
+                }
+                delay(TASK_SYNC_INTERVAL_MS)
+            }
+        }
+    }
+    LaunchedEffect(lifecycle, repository, reminderTimes) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val now = System.currentTimeMillis()
+                clock = now
+                val nextReminderAt = reminderTimes.firstOrNull { it > now }
+                val waitMillis = nextReminderAt
+                    ?.let { (it - now + CLOCK_REMINDER_LEAD_MS).coerceIn(CLOCK_MIN_TICK_MS, CLOCK_IDLE_TICK_MS) }
+                    ?: CLOCK_IDLE_TICK_MS
+                delay(waitMillis)
+            }
         }
     }
     val dueReminder = all.filter { taskReminderTime(it) in 1..clock }.minByOrNull(::taskReminderTime)

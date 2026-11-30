@@ -27,6 +27,18 @@ interface UserDataLocalStore {
     suspend fun readCache(): JsonObject?
     suspend fun writeCache(blob: JsonObject)
 
+    /**
+     * 合并写：一次落盘同时更新 `cache` 基线与 `current` 本机值。
+     *
+     * 2026-11-30 性能审计（android-14）：publish/pull 场景原先 [writeCache] + [writeCurrent]
+     * 各触发一次「读整文件 + 整文件重写」，同一份数据写两遍（写放大）。文件实现覆盖为
+     * 单次「读 + 写」；默认实现保持两次写（内存实现无需覆盖）。
+     */
+    suspend fun writeCacheAndCurrent(cache: JsonObject, sections: JsonObject) {
+        writeCache(cache)
+        writeCurrent(sections)
+    }
+
     suspend fun readCurrent(): JsonObject
     suspend fun writeCurrent(sections: JsonObject)
 
@@ -124,6 +136,12 @@ class FileUserDataLocalStore(
     override suspend fun writeCache(blob: JsonObject) {
         val text = UserdataV6.encode(blob, json)
         io { updateBlocking { it.copy(cacheJson = text) } }
+    }
+
+    override suspend fun writeCacheAndCurrent(cache: JsonObject, sections: JsonObject) {
+        val cacheText = UserdataV6.encode(cache, json)
+        val currentText = UserdataV6.encode(sections, json)
+        io { updateBlocking { it.copy(cacheJson = cacheText, currentJson = currentText) } }
     }
 
     override suspend fun readCurrent(): JsonObject = io {

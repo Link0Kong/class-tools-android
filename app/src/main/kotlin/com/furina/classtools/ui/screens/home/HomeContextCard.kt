@@ -61,6 +61,7 @@ import com.furina.classtools.features.home.homeAtmosphere
 import com.furina.classtools.features.home.homeCreditUrl
 import com.furina.classtools.features.home.instantOrNull
 import com.furina.classtools.features.home.loadHomeRegions
+import com.furina.classtools.perf.StartupWindow
 import com.furina.classtools.ui.components.CtCard
 import com.furina.classtools.ui.navigation.navigationAccount
 import com.furina.classtools.ui.theme.LocalCtDarkTheme
@@ -102,6 +103,8 @@ internal fun HomeContextCard(
     var weather by remember(source, regionId, account, session.issuedAt) { mutableStateOf(regionId?.let { source?.cachedWeather(it, now) }) }
     LaunchedEffect(source, regionId, account, session.issuedAt, active, settings != null, now / 60_000) {
         if (source != null && regionId != null && active && settings != null) {
+            // android-05：天气不是首屏渲染必需（卡片先出日期/问候/缓存天气），冷启动时让路首屏数据。
+            StartupWindow.awaitFirstScreenWindow()
             weather = source.weather(regionId, now)
         }
     }
@@ -142,6 +145,8 @@ internal fun HomeContextCard(
             }
             return@LaunchedEffect
         }
+        // android-05：在线文案/短语不是首屏渲染必需（无缓存时卡片先显示日期/问候），冷启动时让路首屏数据。
+        StartupWindow.awaitFirstScreenWindow()
         val batch = source.content(latestNow)?.takeIf { it.validAt(latestNow) }
         lastOpening = openedAt
         lastRotationSlot = rotationSlot

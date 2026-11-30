@@ -9,8 +9,10 @@ import com.furina.classtools.data.network.asLongOrNull
 import com.furina.classtools.data.network.asObjectOrNull
 import com.furina.classtools.data.network.asStringOrNull
 import com.furina.classtools.data.network.parseJsonOrNull
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -56,11 +58,15 @@ class DefaultTimetableRepository(
     private var memorySnapshot: TtSnapshot? = null
     private var memorySavedAt: Long = 0L
 
-    override suspend fun load(force: Boolean): TtLoadResult {
+    /**
+     * 2026-11-30 性能审计（android-06/07）：本机缓存读盘 + 响应 JSON 解析统一放到
+     * [Dispatchers.IO]，避免首屏（工作台）在 Main 上同步 readText/writeText/parse。
+     */
+    override suspend fun load(force: Boolean): TtLoadResult = withContext(Dispatchers.IO) {
         // Mutex.withLock 的 action 不是 suspend，这里手动 lock/unlock 以在锁内调挂起请求。
         mutex.lock()
         try {
-            return loadLocked(force)
+            loadLocked(force)
         } finally {
             mutex.unlock()
         }
@@ -153,12 +159,12 @@ class DefaultTimetableRepository(
         is ApiError.Http -> TtFailureKind.NETWORK
     }
 
-    override suspend fun cached(): TtSnapshot? {
+    override suspend fun cached(): TtSnapshot? = withContext(Dispatchers.IO) {
         mutex.lock()
         try {
-            personalSnapshot()?.let { return it }
-            memorySnapshot?.let { return it }
-            return cache.read()?.also { file ->
+            personalSnapshot()?.let { return@withContext it }
+            memorySnapshot?.let { return@withContext it }
+            cache.read()?.also { file ->
                 memorySnapshot = file.snapshot
                 memorySavedAt = file.savedAt
             }?.snapshot
@@ -167,7 +173,7 @@ class DefaultTimetableRepository(
         }
     }
 
-    override suspend fun clear() {
+    override suspend fun clear() = withContext(Dispatchers.IO) {
         mutex.lock()
         try {
             memorySnapshot = null

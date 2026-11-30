@@ -73,7 +73,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -560,11 +563,16 @@ fun NoticesScreen(
         runCatching { marksRepository?.refresh() }
     }
 
-    // 状态文案（「N 分钟后 / 24h 截止」）随时间自然走，页面停留时每分钟刷新一次。
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(60_000)
-            nowMillis = System.currentTimeMillis()
+    // 2026-11-30 性能审计（android-15）：状态文案的每分钟刷新只在页面可见（RESUMED）时计时，
+    // 退后台/被其他页面覆盖后不再唤醒；节拍对齐整分钟。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val now = System.currentTimeMillis()
+                nowMillis = now
+                delay(NOTICES_CLOCK_TICK_MS - now % NOTICES_CLOCK_TICK_MS)
+            }
         }
     }
 
@@ -976,6 +984,9 @@ private const val OUTSIDE_CARD_CHIP: String = "__card_filter"
 
 /** 滚动内容 chips 里的「当前分类筛选」伪 key（点它 = 清除分类筛选）。 */
 private const val OUTSIDE_CATEGORY_CHIP: String = "__category_filter"
+
+/** 通知状态文案（「N 分钟后 / 24h 截止」）的刷新节拍（android-15：分钟对齐 + 仅前台可见时计时）。 */
+private const val NOTICES_CLOCK_TICK_MS = 60_000L
 
 @Composable
 private fun NoticeMinimalHeader(
