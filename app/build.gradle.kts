@@ -7,14 +7,6 @@ plugins {
     alias(libs.plugins.baselineprofile)
 }
 
-// 本机 release 签名：keystore.properties 存在时启用（该文件与 key/ 目录不进版本库）。
-val keystorePropsFile = rootProject.file("keystore.properties")
-val keystoreProps = Properties().apply {
-    if (keystorePropsFile.isFile) {
-        keystorePropsFile.inputStream().use { load(it) }
-    }
-}
-
 // OPPO PUSH（官方 SDK V4.0.0）密钥：app/oppo.properties（已加入 .gitignore，不入库）。
 // 复制 app/oppo.properties.example → app/oppo.properties 后填写；缺失/空值 → BuildConfig 为空串，
 // 客户端运行时安全跳过 init/register（设置页显示「未配置」，不崩溃）。
@@ -213,17 +205,6 @@ android {
         buildConfigField("String", "TEST_VERSION_LABEL", buildConfigString("测试版本"))
     }
 
-    signingConfigs {
-        if (keystorePropsFile.isFile) {
-            create("release") {
-                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
-            }
-        }
-    }
-
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
@@ -252,7 +233,7 @@ android {
             }
             // 只在 keystore.properties 存在时使用正式签名；缺失时保持未签名（不静默回退 debug 签名，
             // 避免把 debug 签名的包当发布包分发；构建/发布脚本应显式校验）。
-            signingConfigs.findByName("release")?.let { signingConfig = it }
+            // 正式签名由隔离的发布执行节点持有。
             // 2026-11-23 备案已通过：release 的 ECS 服务一律走 https://tool.furina.fun 正式域名
             // （不含任何明文 IP）；REST 仍默认 CloudBase，P4 切流前不动（见文件顶部说明）。
             buildConfigField("String", "REST_BASE_URL", buildConfigString(releaseRestUrl))
@@ -383,79 +364,27 @@ kotlin {
     jvmToolchain(17)
 }
 
-// ----------------------------------------------------------------------------
-// 任务完成时，显式指定 ct.updateChannel 和 ct.updateNotes，发布合并后的签名包。
-// ----------------------------------------------------------------------------
-val publishUpdateChannel = tasks.register<Exec>("publishUpdateChannel") {
-    group = "release"
-    description = "上传 release APK + latest.json 到安卓更新渠道（ECS + OSS）"
-    dependsOn("assembleRelease")
-    notCompatibleWithConfigurationCache("发布任务会调用外部 Python 脚本并读取工作区路径")
-    val scriptFile = rootProject.projectDir.parentFile.resolve("web/deploy/android_release.py")
-    val apkFile = layout.buildDirectory.file("outputs/apk/release/app-release.apk")
-    val versionNameValue = android.defaultConfig.versionName ?: "unknown"
-    val versionCodeValue = android.defaultConfig.versionCode ?: 0
-    val updateNotes = providers.gradleProperty("ct.updateNotes").orElse(versionNameValue).get()
-    val updateChannel = providers.gradleProperty("ct.updateChannel").orElse("beta").get()
-    val pythonExe = providers.gradleProperty("ct.python").orElse("python").get()
-    val skipUpdate = providers.gradleProperty("ct.skipUpdateChannel").orNull?.toBoolean() ?: false
-    onlyIf {
-        !skipUpdate &&
-            scriptFile.isFile &&
-            apkFile.get().asFile.isFile
-    }
-    doFirst {
-        println("==> 自动发布更新渠道：${versionNameValue} / vc${versionCodeValue}")
-        commandLine(
-            pythonExe, scriptFile.absolutePath,
-            "--apk", apkFile.get().asFile.absolutePath,
-            "--version-name", versionNameValue,
-            "--version-code", versionCodeValue.toString(),
-            "--notes", updateNotes,
-            "--channel", updateChannel,
-        )
+// Keep packaging outside ordinary Gradle builds, including indirect task dependencies.
+val packageTasks = Regex(
+    "(?i)(assemble(Debug|Release)|package(Debug|Release)(Bundle|UniversalApk)?|bundle(Release|Debug)|sign.*(Bundle|Apk)|package.*AndroidTest)"
+)
+val requireManagedBuild = tasks.register("requireManagedBuild") {
+    doLast { error("发布门禁拒绝开发工作区打包，请从版本管理授权候选构建。") }
+}
+tasks.matching { packageTasks.matches(it.name) }.configureEach {
+    dependsOn(requireManagedBuild)
+}
+// Also stop before any release tasks start when Gradle calculates a fresh graph.
+// The task dependency above remains effective when configuration cache is reused.
+gradle.taskGraph.whenReady {
+    check(allTasks.none { it.path == ":app:requireManagedBuild" || it.path == ":app:publishUpdateChannel" }) {
+        "发布门禁拒绝从工作区执行打包或发布任务。"
     }
 }
 
-// 只认本次命令行显式指定的渠道，避免机器或仓库的 Gradle 默认属性触发上传。
-if (!gradle.startParameter.projectProperties["ct.updateChannel"].isNullOrBlank()) {
-    tasks.matching { it.name == "assembleRelease" }.configureEach {
-        finalizedBy(publishUpdateChannel)
-    }
+tasks.register("publishUpdateChannel") {
+    doLast { error("发布门禁拒绝从开发工作区上传 Android 更新。") }
 }
-
-// ----------------------------------------------------------------------------
-// OPPOSign（OPPO 开放平台「应用签名」）：每个 release 都必须用官方 OPPOSign.jar 计算。
-// OPPOSign.exe 是 JavaFX GUI；scripts/oppo_sign.py 调用 jar 的
-// ApkSignatureUtils.getOPPOSign(cert.getEncoded())，无窗口、可进发布流水线。
-// Jar 路径可用 -Pct.oppoSignJar=... 覆盖；OPPOSIGN 值写入 app/build/outputs/opposign.txt。
-// ----------------------------------------------------------------------------
-val oppoSignJar = providers.gradleProperty("ct.oppoSignJar")
-    .orElse("C:\\\\Users\\\\Ko_Li\\\\Downloads\\\\cc227743e4c29d116c22d545fe486c29\\\\OPPOSign\\\\bin\\\\OPPOSign.jar")
-    .get()
-val oppoSignScript = rootProject.projectDir.resolve("scripts/oppo_sign.py")
-val computeOppoSign = tasks.register<Exec>("computeOppoSign") {
-    group = "release"
-    description = "用 OPPO 官方 OPPOSign.jar 计算 release APK 的 OPPOSign"
-    val apk = layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile
-    val pythonExe = providers.gradleProperty("ct.python").orElse("python").get()
-    val skip = providers.gradleProperty("ct.skipOppoSign").orNull?.toBoolean() ?: false
-    enabled = !skip
-    onlyIf { apk.isFile }
-    commandLine(
-        pythonExe,
-        oppoSignScript.absolutePath,
-        "--apk", apk.absolutePath,
-        "--jar", oppoSignJar,
-    )
-}
-tasks.matching { it.name == "publishUpdateChannel" }.configureEach {
-    mustRunAfter(computeOppoSign)
-}
-tasks.matching { it.name == "assembleRelease" }.configureEach {
-    finalizedBy(computeOppoSign)
-}
-
 
 baselineProfile {
     saveInSrc = true
