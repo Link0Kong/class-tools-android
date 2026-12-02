@@ -377,7 +377,8 @@ tasks.matching { packageTasks.matches(it.name) }.configureEach {
 // Also stop before any release tasks start when Gradle calculates a fresh graph.
 // The task dependency above remains effective when configuration cache is reused.
 gradle.taskGraph.whenReady {
-    check(allTasks.none { it.path == ":app:requireManagedBuild" || it.path == ":app:publishUpdateChannel" }) {
+    check(allTasks.none { it.project.path == ":app" &&
+        (packageTasks.matches(it.name) || it.name in setOf("requireManagedBuild", "publishUpdateChannel")) }) {
         "发布门禁拒绝从工作区执行打包或发布任务。"
     }
 }
