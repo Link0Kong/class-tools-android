@@ -295,10 +295,10 @@ data class TrendRechargeMark(
  * 趋势「已折算充值」结果（对齐网页 `POWER.renderTrend` 2026-11-12 优化）：
  *
  * 区间内相邻采样 `Δq > [PowerStats.RECHARGE_JUMP]`（0.5 度）= 充值跳变；
- * 绘图值改为 `真实剩余 - 累计充值`，使曲线保持连续下降；真实剩余仍保留在 [PowerPoint.q]。
+ * 绘图值改为 `真实剩余 + 该点之后的充值合计`，使曲线保持连续下降；真实剩余仍保留在 [PowerPoint.q]。
  */
 data class RechargeFold(
-    /** 与输入采样一一对应的绘图值（扣除累计充值后的折算剩余）。 */
+    /** 与输入采样一一对应的绘图值（按末次采样余额折算）。 */
     val values: List<Double> = emptyList(),
     /** 充值事件（每笔 +0.5 度以上跳变一个；用于画竖虚线）。 */
     val marks: List<TrendRechargeMark> = emptyList(),

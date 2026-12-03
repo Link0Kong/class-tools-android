@@ -379,9 +379,9 @@ class PowerStatsTest {
         assertEquals(1, fold.count)
         assertEquals(3 * hour, fold.marks.single().t)
         assertEquals(20.0, fold.marks.single().delta, 0.0001)
-        // 绘图值 = 真实剩余 - 累计充值：连续下降
+        // 绘图值折算到末次实测余额，充值处连续
         assertEquals(
-            listOf(100.0, 99.0, 99.0, 98.0, 97.0),
+            listOf(120.0, 119.0, 119.0, 118.0, 117.0),
             fold.values.map { Math.round(it * 100.0) / 100.0 },
         )
 
@@ -394,9 +394,23 @@ class PowerStatsTest {
         // y 轴按折算范围：起点顶部、终点底部
         assertEquals(0f, line.points.first().y, 0.0001f)
         assertEquals(1f, line.points.last().y, 0.0001f)
-        assertEquals(100.0, line.hi!!, 0.0001)
-        assertEquals(97.0, line.lo!!, 0.0001)
-        assertEquals(97.0, line.min!!, 0.0001)
+        assertEquals(120.0, line.hi!!, 0.0001)
+        assertEquals(117.0, line.lo!!, 0.0001)
+        assertEquals(117.0, line.min!!, 0.0001)
+    }
+
+    @Test
+    fun multipleRechargesKeepLatestBalanceAndOriginalTimesAfterSampling() {
+        val points = listOf(2.0, 1.0, 21.0, 15.0, 25.0, 12.0)
+            .mapIndexed { i, q -> pp(q, (i + 1) * hour) }
+        val line = PowerStats.trendLine(points, maxPoints = 2)
+        assertEquals(listOf(3 * hour, 5 * hour), line.rechargeMarks.map { it.t })
+        assertEquals(30.0, line.foldedRecharge, 0.0001)
+        assertEquals(32.0, line.hi!!, 0.0001)
+        assertEquals(12.0, line.lo!!, 0.0001)
+        val flat = PowerStats.trendLine(listOf(pp(1.0, hour), pp(21.0, 2 * hour)))
+        assertTrue(flat.flat)
+        assertEquals(21.0, flat.mid!!, 0.0001)
     }
 
     @Test

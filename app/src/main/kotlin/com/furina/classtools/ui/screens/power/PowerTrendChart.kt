@@ -101,15 +101,16 @@ fun PowerTrendChart(
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.End,
             ) {
-                AxisLabel(yLabelHi)
+                AxisLabel(if (trend.flat) "" else yLabelHi)
                 AxisLabel(yLabelMid)
-                AxisLabel(yLabelLo)
+                AxisLabel(if (trend.flat) "" else yLabelLo)
             }
 
             Canvas(
                 modifier = Modifier
                     .weight(1f)
                     .height(plotHeight)
+                    .padding(vertical = 9.dp)
                     .semantics {
                         // 自定义 Canvas 趋势图读屏描述（无障碍：图形信息不缺失）。
                         contentDescription = buildString {
@@ -142,7 +143,7 @@ fun PowerTrendChart(
                 val h = size.height
                 // 横向网格线（顶部 / 中间 / 底部）
                 val grid = lineColor.copy(alpha = 0.16f)
-                listOf(0.02f, 0.5f, 0.98f).forEach { fy ->
+                listOf(0f, 0.5f, 1f).forEach { fy ->
                     drawLine(
                         color = grid,
                         start = Offset(0f, h * fy),

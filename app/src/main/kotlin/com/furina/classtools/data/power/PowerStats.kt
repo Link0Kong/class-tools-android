@@ -513,21 +513,22 @@ object PowerStats {
 
     /**
      * 趋势「已折算充值」：区间内相邻采样 `Δq > [RECHARGE_JUMP]`（0.5 度）视为充值/修正，
-     * 绘图值 = `真实剩余 - 累计充值`（连续下降）；真实剩余仍保留在 [PowerPoint.q]。
+     * 绘图值 = `真实剩余 + 该点之后的充值合计`（连续下降）；真实剩余仍保留在 [PowerPoint.q]。
      *
      * 口径对齐网页 `POWER.renderTrend`（web/CHANGELOG.md 增量 53 ②）：
-     * 只做「加回累计充值」，不插值、不改真实采样；`≤0.5` 度的小幅上升不算充值（噪声/网关抖动）。
+     * 以最新采样余额为基准折算历史值，不插值、不改真实采样；`≤0.5` 度的小幅上升不算充值（噪声/网关抖动）。
      */
     fun foldRecharge(points: List<PowerPoint>): RechargeFold {
         val list = cleanPts(points)
         if (list.isEmpty()) return RechargeFold()
-        val values = ArrayList<Double>(list.size)
+        val values = DoubleArray(list.size)
         val marks = ArrayList<TrendRechargeMark>()
         var cumRecharge = 0.0
         val t0 = list.first().t
         val tSpan = max(1L, list.last().t - t0)
-        values.add(list.first().q)
-        for (i in 1 until list.size) {
+        for (i in list.lastIndex downTo 0) {
+            values[i] = list[i].q + cumRecharge
+            if (i == 0) break
             val delta = list[i].q - list[i - 1].q
             if (delta > RECHARGE_JUMP) {
                 cumRecharge += delta
@@ -539,11 +540,10 @@ object PowerStats {
                     ),
                 )
             }
-            values.add(list[i].q - cumRecharge)
         }
         return RechargeFold(
-            values = values,
-            marks = marks,
+            values = values.toList(),
+            marks = marks.asReversed(),
             total = round2(cumRecharge),
             count = marks.size,
         )
@@ -584,7 +584,10 @@ object PowerStats {
             if (it > hi) hi = it
         }
         val flat = (hi - lo) < CH
-        if (hi - lo < 0.05) hi = lo + 0.05
+        if (flat) {
+            lo = plotValues.last() - 0.05
+            hi = plotValues.last() + 0.05
+        } else if (hi - lo < 0.05) hi = lo + 0.05
         val span = hi - lo
         val t0 = list.first().t
         val t1 = list.last().t
