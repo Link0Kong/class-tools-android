@@ -117,6 +117,12 @@ class MainActivity : ComponentActivity() {
         /* 统一 HTTPS 内容链接（docs/app-links/CONTRACT.md）：只认 https://tool.furina.fun/l/ 下已接管的路径。
            其余（主页、API、下载、法律页、/l/file/、classtools:// 旧链接）保持原有处理。 */
         if (intent.action == Intent.ACTION_VIEW) {
+            intent.dataString?.let { raw ->
+                if (com.furina.classtools.data.knowledge.KnowledgeLinks.isStudioPage(raw)) {
+                    val article = com.furina.classtools.data.knowledge.KnowledgeLinks.fromShare(raw)
+                    return request(Routes.tool("knowledge", focus = article))
+                }
+            }
             when (val link = AppLink.parse(intent.dataString)) {
                 is AppLinkResult.Draw -> return request(Routes.drawVerify(link.recordId))
                 is AppLinkResult.Notice -> return request(Routes.tool("nt", focus = link.noticeId))

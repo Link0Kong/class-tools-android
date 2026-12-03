@@ -1,0 +1,95 @@
+package com.furina.classtools.data.knowledge
+
+import com.furina.classtools.data.network.ApiRequest
+import com.furina.classtools.data.network.HttpMethod
+import com.furina.classtools.data.network.HttpTransport
+import com.furina.classtools.data.network.NetJson
+import com.furina.classtools.data.network.OkHttpTransport
+import kotlinx.serialization.json.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+object KnowledgeLinks {
+    const val ORIGIN = "https://tool.furina.fun"
+    private val articleId = Regex("[A-Za-z0-9_-]{1,100}")
+    private val shareId = Regex("[A-Za-z0-9_-]{1,200}")
+    fun coverUrl(id: String, reference: String): String? {
+        if (!articleId.matches(id)) return null
+        val prefix = "/knowledge-api/articles/$id/assets/"
+        val key = reference.removePrefix(prefix).removePrefix("asset:")
+        if (!articleId.matches(key)) return null
+        return ORIGIN + prefix + key
+    }
+    fun reader(id: String = "", share: String = "", studio: Boolean = false): String =
+        "$ORIGIN/knowledge/".toHttpUrl().newBuilder().apply {
+            addQueryParameter("native", "1")
+            if (articleId.matches(id)) addQueryParameter("article", id)
+            if (shareId.matches(share)) addQueryParameter("share", share)
+            if (studio) fragment("studio")
+        }.build().toString()
+
+    fun isStudioPage(raw: String): Boolean {
+        val url = raw.toHttpUrlOrNull() ?: return false
+        return url.scheme == "https" && url.host == "tool.furina.fun" && url.port == 443 &&
+            url.username.isEmpty() && url.password.isEmpty() && url.encodedPath == "/knowledge/"
+    }
+
+    fun fromShare(raw: String): String? {
+        if (!isStudioPage(raw) || raw.length > 1200) return null
+        val url = raw.toHttpUrl()
+        val id = url.queryParameter("article")?.takeIf(articleId::matches) ?: return null
+        val share = url.queryParameter("share").orEmpty()
+        if (share.isNotEmpty() && !shareId.matches(share)) return null
+        return reader(id, share)
+    }
+}
+
+data class KnowledgeItem(val id: String, val title: String, val summary: String, val author: String, val category: String,
+    val cover: String = "", val version: Int = 0)
+data class KnowledgePage(val items: List<KnowledgeItem>, val total: Int)
+
+class KnowledgeRepository(private val transport: HttpTransport = OkHttpTransport(
+    OkHttpTransport.defaultClient().newBuilder().followRedirects(false).followSslRedirects(false).build()
+)) {
+    private suspend fun get(path: String, token: String): JsonObject {
+        val response = transport.execute(ApiRequest(HttpMethod.GET, KnowledgeLinks.ORIGIN + "/knowledge-api/" + path,
+            mapOf("X-Class-Token" to token, "Cache-Control" to "no-store", "Accept" to "application/json")))
+        require(response.status in 200..299) { when (response.status) {
+            401 -> "班级身份已失效，请重新登录"
+            403 -> "没有访问权限"
+            else -> "知识服务暂不可用（HTTP ${response.status}）"
+        } }
+        return NetJson.parseToJsonElement(response.body).jsonObject
+    }
+
+    suspend fun canCreate(token: String): Boolean = get("me", token)["canCreate"]?.jsonPrimitive?.booleanOrNull == true
+
+    suspend fun publishedVersion(id: String, token: String): Int =
+        get("articles/$id/access", token).getValue("version").jsonPrimitive.int
+
+    suspend fun shareLink(current: String, token: String): String {
+        val page = requireNotNull(KnowledgeLinks.fromShare(current)).toHttpUrl()
+        val id = requireNotNull(page.queryParameter("article"))
+        val capability = page.queryParameter("share")
+        val detail = get("articles/$id" + (capability?.let { "?share=$it" } ?: ""), token)
+        val publicShare = (detail["share"] as? JsonPrimitive)?.contentOrNull
+        return (KnowledgeLinks.ORIGIN + "/knowledge/").toHttpUrl().newBuilder().apply {
+            addQueryParameter("article", id)
+            if (detail["scope"]?.jsonPrimitive?.contentOrNull == "public" && !publicShare.isNullOrEmpty())
+                addQueryParameter("share", publicShare)
+        }.build().toString()
+    }
+
+    suspend fun list(query: String, view: String, offset: Int, token: String): KnowledgePage {
+        val search = KnowledgeLinks.ORIGIN.toHttpUrl().newBuilder().addQueryParameter("q", query)
+            .addQueryParameter("view", view).addQueryParameter("offset", offset.toString()).addQueryParameter("limit", "30").build()
+        val result = get("articles?" + search.encodedQuery, token)
+        val items = result.getValue("items").jsonArray.map {
+            val row = it.jsonObject
+            fun field(name: String) = (row[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            KnowledgeItem(field("id"), field("title"), field("summary"), field("author"), field("category"),
+                field("cover"), row["version"]?.jsonPrimitive?.intOrNull ?: 0)
+        }
+        return KnowledgePage(items, result["total"]?.jsonPrimitive?.intOrNull ?: items.size)
+    }
+}

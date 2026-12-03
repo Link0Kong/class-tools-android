@@ -433,6 +433,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
+    implementation(libs.androidsvg)
 
     // 扫一扫：CameraX 相机预览 + ZXing 本机解码（不依赖 GMS；仅扫码时申请相机权限）
     implementation(libs.androidx.camera.core)

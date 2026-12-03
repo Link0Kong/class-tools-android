@@ -67,6 +67,7 @@ object CtAccentFamilies {
 object ToolCatalog {
 
     val tools: List<AppTool> = listOf(
+        AppTool("knowledge", "知识工坊", "互动文章 · 知识实验", Icons.Rounded.School, "teal", ToolCategory.STUDY),
         AppTool(
             id = "draw",
             name = "抽签",

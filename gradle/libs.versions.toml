@@ -14,6 +14,7 @@ composeBom = "2026.09.00"
 coroutines = "1.11.0"
 serializationJson = "1.12.0"
 okhttp = "5.5.1"
+androidsvg = "1.4"
 # 扫一扫：CameraX 预览 + 本机 ZXing 解码（无 Google Play Services 依赖，国产 ROM 可用）
 cameraX = "1.4.2"
 zxing = "3.5.3"
@@ -55,6 +56,7 @@ androidx-compose-animation = { group = "androidx.compose.animation", name = "ani
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serializationJson" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+androidsvg = { group = "com.caverock", name = "androidsvg-aar", version.ref = "androidsvg" }
 androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "cameraX" }
 androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "cameraX" }
 androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "cameraX" }

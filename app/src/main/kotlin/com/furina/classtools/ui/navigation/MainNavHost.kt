@@ -641,6 +641,10 @@ fun MainNavHost(
                     }
                 }
 
+                "knowledge" -> com.furina.classtools.ui.screens.knowledge.KnowledgeScreen(
+                    session, ::back, entry.arguments?.getString(Routes.FOCUS_ARG)
+                )
+
                 "map" -> CampusMapScreen(
                     onBack = ::back,
                     isPageActive = active,
