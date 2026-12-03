@@ -50,62 +50,62 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
         var loading by remember { mutableStateOf(false) }
         if (reader != null) {
             KnowledgeWeb(session, reader!!) { reader = null; refresh++ }
-            return@key
-        }
-        LaunchedEffect(refresh) {
-            canCreate = !session.debug && try { repo.canCreate(session.token) }
-                catch (e: CancellationException) { throw e } catch (_: Exception) { false }
-        }
-        LaunchedEffect(query, view, offset, refresh) {
-            rows = emptyList(); total = 0; error = ""; loading = true
-            try {
-                check(!session.debug) { "请使用已验证的班级账号打开知识广场" }
-                if (query.isNotBlank()) delay(300)
-                val page = repo.list(query, view, offset, session.token)
-                rows = page.items; total = page.total
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.localizedMessage ?: "连接失败，请重试" }
-            finally { loading = false }
-        }
-        Column(Modifier.fillMaxSize()) {
-            CtTopBar("知识工坊", onBack = onBack, actions = {
-                if (canCreate) TextButton(onClick = { reader = KnowledgeLinks.reader(studio = true) }) { Text("创作") }
-            })
-            OutlinedTextField(query, { query = it; offset = 0 }, label = { Text("搜索知识文章") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("latest" to "最新", "recommended" to "推荐", "popular" to "热门", "bookmarks" to "收藏", "history" to "最近阅读")
-                    .forEach { (id, label) -> FilterChip(view == id, { view = id; offset = 0 }, { Text(label) }) }
+        } else {
+            LaunchedEffect(refresh) {
+                canCreate = !session.debug && try { repo.canCreate(session.token) }
+                    catch (e: CancellationException) { throw e } catch (_: Exception) { false }
             }
-            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (error.isNotBlank()) {
-                Text(error, Modifier.padding(16.dp))
-                TextButton({ refresh++ }) { Text("重新加载") }
-            } else if (!loading && rows.isEmpty()) Text("没有找到文章", Modifier.padding(16.dp))
-            val listState = rememberLazyListState()
-            val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-            LazyColumn(Modifier.weight(1f), state = listState) {
-                items(rows, key = { it.id }) { row ->
-                    val visible by remember(row.id, listState) { derivedStateOf {
-                        listState.layoutInfo.visibleItemsInfo.any { it.key == row.id }
-                    } }
-                    Row(Modifier.fillMaxWidth().clickable { reader = KnowledgeLinks.reader(row.id) }.padding(16.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Text(row.title, style = MaterialTheme.typography.titleMedium)
-                            if (row.summary.isNotBlank()) Text(row.summary, style = MaterialTheme.typography.bodyMedium)
-                            Text(listOf(row.author, row.category).filter(String::isNotBlank).joinToString(" · "),
-                                style = MaterialTheme.typography.labelMedium)
-                        }
-                        if (row.cover.isNotBlank() && visible && lifecycleState.isAtLeast(Lifecycle.State.RESUMED))
-                            KnowledgeCover(row, session.token, repo) { refresh++ }
-                    }
-                    HorizontalDivider()
+            LaunchedEffect(query, view, offset, refresh) {
+                rows = emptyList(); total = 0; error = ""; loading = true
+                try {
+                    check(!session.debug) { "请使用已验证的班级账号打开知识广场" }
+                    if (query.isNotBlank()) delay(300)
+                    val page = repo.list(query, view, offset, session.token)
+                    rows = page.items; total = page.total
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { error = e.localizedMessage ?: "连接失败，请重试" }
+                finally { loading = false }
+            }
+            Column(Modifier.fillMaxSize()) {
+                CtTopBar("知识工坊", onBack = onBack, actions = {
+                    if (canCreate) TextButton(onClick = { reader = KnowledgeLinks.reader(studio = true) }) { Text("创作") }
+                })
+                OutlinedTextField(query, { query = it; offset = 0 }, label = { Text("搜索知识文章") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("latest" to "最新", "recommended" to "推荐", "popular" to "热门", "bookmarks" to "收藏", "history" to "最近阅读")
+                        .forEach { (id, label) -> FilterChip(view == id, { view = id; offset = 0 }, { Text(label) }) }
                 }
-            }
-            if (offset > 0 || total > 30) Row {
-                TextButton({ offset = (offset - 30).coerceAtLeast(0) }, enabled = offset > 0) { Text("上一页") }
-                TextButton({ offset += 30 }, enabled = offset + 30 < total) { Text("下一页") }
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (error.isNotBlank()) {
+                    Text(error, Modifier.padding(16.dp))
+                    TextButton({ refresh++ }) { Text("重新加载") }
+                } else if (!loading && rows.isEmpty()) Text("没有找到文章", Modifier.padding(16.dp))
+                val listState = rememberLazyListState()
+                val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+                LazyColumn(Modifier.weight(1f), state = listState) {
+                    items(rows, key = { it.id }) { row ->
+                        val visible by remember(row.id, listState) { derivedStateOf {
+                            listState.layoutInfo.visibleItemsInfo.any { it.key == row.id }
+                        } }
+                        Row(Modifier.fillMaxWidth().clickable { reader = KnowledgeLinks.reader(row.id) }.padding(16.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text(row.title, style = MaterialTheme.typography.titleMedium)
+                                if (row.summary.isNotBlank()) Text(row.summary, style = MaterialTheme.typography.bodyMedium)
+                                Text(listOf(row.author, row.category).filter(String::isNotBlank).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (row.cover.isNotBlank() && visible && lifecycleState.isAtLeast(Lifecycle.State.RESUMED))
+                                KnowledgeCover(row, session.token, repo) { refresh++ }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+                if (offset > 0 || total > 30) Row {
+                    TextButton({ offset = (offset - 30).coerceAtLeast(0) }, enabled = offset > 0) { Text("上一页") }
+                    TextButton({ offset += 30 }, enabled = offset + 30 < total) { Text("下一页") }
+                }
             }
         }
     }
