@@ -364,9 +364,9 @@ kotlin {
     jvmToolchain(17)
 }
 
-// Keep packaging outside ordinary Gradle builds, including indirect task dependencies.
+// Development and instrumented tests may build debug APKs. Distribution uses the approved snapshot.
 val packageTasks = Regex(
-    "(?i)(assemble(Debug|Release)|package(Debug|Release)(Bundle|UniversalApk)?|bundle(Release|Debug)|sign.*(Bundle|Apk)|package.*AndroidTest)"
+    "(?i)(assembleRelease|packageRelease(Bundle|UniversalApk)?|bundleRelease|sign.*Release.*(Bundle|Apk)|package.*ReleaseAndroidTest)"
 )
 val requireManagedBuild = tasks.register("requireManagedBuild") {
     doLast { error("发布门禁拒绝开发工作区打包，请从版本管理授权候选构建。") }
