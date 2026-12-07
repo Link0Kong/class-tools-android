@@ -1,5 +1,16 @@
 # 版本记录（Android 客户端）
 
+## 2026-11-30 · 移除 CloudBase 回滚档（源码）
+
+- `app/build.gradle.kts` 删除 `cloudbase` 档与 `REST_CLOUDBASE_DEFAULT`；`ct.restProfile=cloudbase` 或
+  `ct.restBaseUrl` 指向 CloudBase 会直接构建失败。release 默认 `selfhosted`，debug 默认 `staging`。
+- `gradle.properties` 删除 `ct.restBaseUrl` 的 CloudBase 默认值；`ct.publishableKey` 注释改为历史匿名 token
+  （自建 Caddy 会剥掉 Authorization，不作为鉴权依赖）。
+- `verifyReleaseEndpoints` 增加拒绝 CloudBase 断言；`docs/BACKEND_CONTRACT.md`、`docs/api/ENDPOINTS.md`、
+  `docs/api/KOTLIN_MODELS.md`、README 同步正式域名。
+- 验证：`:app:verifyReleaseEndpoints` OK（`REST_PROFILE=selfhosted`、`REST_BASE_URL=https://tool.furina.fun/v1/rdb/rest/`）；
+  `-Pct.restProfile=cloudbase` 构建失败（预期）。
+
 ## 1.0.1-beta1（versionCode 200）
 
 - 工作台「今日课程」：已上完的课程移到未上课程下方，并以删除线 + 浅色显示，与作业/待办的完成态一致。

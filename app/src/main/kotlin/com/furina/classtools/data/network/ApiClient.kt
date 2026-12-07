@@ -16,7 +16,7 @@ data class ApiIdentity(val token: String?, val generation: Long = 0) {
 }
 
 /**
- * CloudBase PostgREST 网关客户端（契约：docs/BACKEND_CONTRACT.md §1 + docs/api/ENDPOINTS.md）。
+ * 班级后端 PostgREST 网关客户端（契约：docs/BACKEND_CONTRACT.md §1 + docs/api/ENDPOINTS.md）。
  *
  * 线程约定：所有方法都是 `suspend` 且主线程安全；网络 IO 在 [OkHttpTransport] 内切到 Dispatchers.IO。
  * 超时/重试：

@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 /**
  * 课表领域模型（契约：docs/BACKEND_CONTRACT.md §7.4、docs/api/ENDPOINTS.md E24）。
  *
- * 数据源：CloudBase `public.site_assets` 行 `id='tt'` 的 `body`（jsonb 对象或 JSON 字符串），
+ * 数据源：班级后端 `public.site_assets` 行 `id='tt'` 的 `body`（jsonb 对象或 JSON 字符串），
  * 结构 `{c:[course], t:"YYYY-MM-DD"(开学日), meta:{...}}`。周次/单双周/下一节为客户端纯计算。
  */
 
@@ -130,7 +130,7 @@ enum class TtSource {
     /** 个人课表（userdata v6 `tt.ttLocal`，来自「登录教务」）。 */
     PERSONAL,
 
-    /** 公共课表（CloudBase `site_assets?id=eq.tt` 教务快照）。 */
+    /** 公共课表（班级后端 `site_assets?id=eq.tt` 教务快照）。 */
     PUBLIC,
 
     /** 本机落盘缓存（网络失败兜底）。 */

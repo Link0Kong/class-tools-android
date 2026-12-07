@@ -1,6 +1,6 @@
 # `docs/api/ENDPOINTS.md` — 端点参考（PostgREST / RPC）
 
-> 配套主文档 `docs/BACKEND_CONTRACT.md`。所有 URL 以 `{REST} = https://tool-d4gosudok46e0e081.api.tcloudbasegateway.com/v1/rdb/rest/` 为前缀。
+> 配套主文档 `docs/BACKEND_CONTRACT.md`。所有 URL 以 `{REST} = https://tool.furina.fun/v1/rdb/rest/` 为前缀（2026-11-30 起 CloudBase 回滚档已移除）。
 > 公共请求头（下文简写为 `H`）：
 
 ```http

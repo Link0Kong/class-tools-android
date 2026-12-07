@@ -49,46 +49,46 @@ val vivoAppId = (vivoProps.getProperty("vivo.appId") ?: "").trim()
 val vivoApiKey = (vivoProps.getProperty("vivo.apiKey") ?: "").trim()
 
 // ============================================================================
-// 2026-11-18 自建后端切流（P3）：REST base 三档 + ECS 各服务地址按 buildType 区分
-// 契约与切换/回滚步骤：deploy/migration/CLIENTS.md
+// 2026-11-30：CloudBase 回滚档已移除；REST base 只保留 staging / selfhosted 两档
+// 契约与发布步骤：deploy/migration/CLIENTS.md
 //
 // REST base 优先级（高 → 低）：
-//   1) ct.restBaseUrl：显式覆盖。默认值 = CloudBase 地址（与仓库旧配置一致）；
-//      只有被改成非默认值（≠ 内置 CloudBase）时才视为「显式覆盖」，两种 buildType 都用它
-//      → 老部署脚本/本机自定义配置行为不变。
-//   2) ct.restProfile：cloudbase | staging | selfhosted（两种 buildType 强制同档；回滚用）
+//   1) ct.restBaseUrl：显式 URL 覆盖（两种 buildType 都用它）；指向 CloudBase 直接构建失败。
+//   2) ct.restProfile：staging | selfhosted（两种 buildType 强制同档；cloudbase 会直接报错）
 //   3) ct.restBaseUrlDebug / ct.restBaseUrlRelease：按 buildType 的显式 URL
-//   4) buildType 默认档：debug → staging（ECS 影子验证）；release → selfhosted（2026-11-24 P4 切流；
-//      切流前该域名由 Caddy 同源反代到 CloudBase，所以新版先发布也不会坏）
-// 三档地址可用 ct.restBase.cloudbase / ct.restBase.staging / ct.restBase.selfhosted 覆盖。
-// 2026-11-24 P4 切流：release 默认档 = selfhosted；回滚用 -Pct.restProfile=cloudbase 重新构建发版。
+//   4) buildType 默认档：debug → staging（ECS 影子验证）；release → selfhosted（正式域名）
+// 地址可用 ct.restBase.staging / ct.restBase.selfhosted 覆盖。
 // ============================================================================
-val REST_CLOUDBASE_DEFAULT = "https://tool-d4gosudok46e0e081.api.tcloudbasegateway.com/v1/rdb/rest/"
 val REST_STAGING_DEFAULT = "http://121.196.47.2/v1/rdb/rest-next/"
 val REST_SELFHOSTED_DEFAULT = "https://tool.furina.fun/v1/rdb/rest/"
 
 fun gradleProp(name: String): String? =
     (project.findProperty(name) as String?)?.trim()?.takeIf { it.isNotEmpty() }
 
-// 兼容旧语义：ct.restBaseUrl 仍是「显式 URL」，默认（= 内置 CloudBase）不算覆盖。
-val legacyRestUrl = gradleProp("ct.restBaseUrl") ?: REST_CLOUDBASE_DEFAULT
-val legacyRestOverride = legacyRestUrl.takeIf { it != REST_CLOUDBASE_DEFAULT }
-val restProfileOverride = gradleProp("ct.restProfile")
+// 兼容旧脚本：ct.restBaseUrl 仍是显式 URL；CloudBase 回滚档已移除，指向 CloudBase 直接构建失败。
+val legacyRestUrl = gradleProp("ct.restBaseUrl")
+val legacyRestOverride = legacyRestUrl?.takeIf { it.isNotBlank() }
+if (legacyRestOverride != null && legacyRestOverride.contains("tcloudbasegateway", ignoreCase = true)) {
+    error("CloudBase 回滚档已移除；ct.restBaseUrl 不能指向 CloudBase：$legacyRestOverride")
+}
+val restProfileOverride = gradleProp("ct.restProfile")?.lowercase()
+if (restProfileOverride == "cloudbase") {
+    error("CloudBase 回滚档已移除；ct.restProfile 只能是 staging 或 selfhosted")
+}
 val restUrlByProfile: Map<String, String> = mapOf(
-    "cloudbase" to (gradleProp("ct.restBase.cloudbase") ?: legacyRestUrl),
     "staging" to (gradleProp("ct.restBase.staging") ?: REST_STAGING_DEFAULT),
     "selfhosted" to (gradleProp("ct.restBase.selfhosted") ?: REST_SELFHOSTED_DEFAULT),
 )
+if (restProfileOverride != null && restProfileOverride !in restUrlByProfile) {
+    error("ct.restProfile 只能是 staging 或 selfhosted：$restProfileOverride")
+}
 fun restUrlOfProfile(profile: String, fallback: String): String = restUrlByProfile[profile] ?: fallback
 
 val debugRestUrl = legacyRestOverride
     ?: (if (restProfileOverride != null) restUrlOfProfile(restProfileOverride, REST_STAGING_DEFAULT)
         else (gradleProp("ct.restBaseUrlDebug") ?: REST_STAGING_DEFAULT))
-// 2026-11-24 P4 切流：release 默认档改为 selfhosted（正式域名 https://tool.furina.fun/v1/rdb/rest/）。
-// 切流前该域名由 Caddy 同源反代到 CloudBase，所以新版先发布不会坏；Caddy 一切即指向 ECS 自建库。
-// 回滚：-Pct.restProfile=cloudbase（或把下面的默认值改回 REST_CLOUDBASE_DEFAULT）。
 val releaseRestUrl = legacyRestOverride
-    ?: (if (restProfileOverride != null) restUrlOfProfile(restProfileOverride, REST_CLOUDBASE_DEFAULT)
+    ?: (if (restProfileOverride != null) restUrlOfProfile(restProfileOverride, REST_SELFHOSTED_DEFAULT)
         else (gradleProp("ct.restBaseUrlRelease") ?: REST_SELFHOSTED_DEFAULT))
 val debugRestProfile = if (legacyRestOverride != null) "custom" else (restProfileOverride ?: "staging")
 val releaseRestProfile = if (legacyRestOverride != null) "custom" else (restProfileOverride ?: "selfhosted")
@@ -323,17 +323,14 @@ tasks.register("verifyReleaseEndpoints") {
         check(ecsProfile == "selfhosted") {
             "release 只接受 ct.ecsProfile=selfhosted（ecsIp 明文分支已移除）：$ecsProfile"
         }
-        // REST：始终 https + 不含明文 IP；CloudBase 或 https://tool.furina.fun（P4 切流后）。
+        // REST：始终 https + 不含明文 IP + 必须落在正式域名；CloudBase 回滚档已移除。
         check(restUrl.startsWith("https://")) { "release REST_BASE_URL must be https: $restUrl" }
         check(!restUrl.contains("121.196.47.2")) { "release REST_BASE_URL must not contain staging IP: $restUrl" }
-        if (inputs.properties["releaseRestProfile"] == "cloudbase") {
-            check(restUrl.contains("tcloudbasegateway.com/v1/rdb/rest/")) {
-                "release REST profile=cloudbase but REST_BASE_URL is not CloudBase gateway"
-            }
-        } else {
-            check(restUrl.startsWith("$expectedEcsBase/")) {
-                "release REST_BASE_URL must be $expectedEcsBase/ when profile != cloudbase"
-            }
+        check(!restUrl.contains("tcloudbasegateway")) {
+            "CloudBase 回滚档已移除；release REST_BASE_URL 不能指向 CloudBase: $restUrl"
+        }
+        check(restUrl.startsWith("$expectedEcsBase/")) {
+            "release REST_BASE_URL must be $expectedEcsBase/: $restUrl"
         }
         val ecsChecks = listOf(
             "ACCOUNT_BASE_URL" to (inputs.properties["releaseAccountUrl"] as String),

@@ -142,7 +142,7 @@ fun ToolPlaceholderScreen(
 
                 Spacer(modifier = Modifier.height(CtSpace.lg))
                 Text(
-                    text = "数据层与网页 / 小程序共用 CloudBase 契约（userdata v6 + marks），此页仅替换 UI。",
+                    text = "数据层与网页 / 小程序共用班级后端契约（userdata v6 + marks），此页仅替换 UI。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.widthIn(max = 560.dp),

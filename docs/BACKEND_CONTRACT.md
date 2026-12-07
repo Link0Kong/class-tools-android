@@ -12,19 +12,21 @@
 > **标记法**：`[已核实]` = 本文件直接从代码/DDL/实测文档读到；`[推断]` = 代码行为推导、未见显式文档；`[待确认]` = 现有代码中找不到权威依据，**不要臆造**，按节末清单找 Lead/服务端确认。
 >
 > **机密红线**：本文只写字段名/流程，**不复制任何密钥、token、私钥内容**。CloudBase 的 Publishable Key（JWT，`role=anon`，设计上公开）在 `WEB:1844-1845`（`CB`/`CBK`）与 `MP/utils/cloud-config.js:23,26` 中内联；Android 端从部署方索取同一公开 key，禁止把任何服务端高权限 key 打进 APK。
+>
+> **2026-11-30 更新**：CloudBase 回滚档已移除；生产 REST 根 = `https://tool.furina.fun/v1/rdb/rest/`（ECS 自建 PostgreSQL + PostgREST）。下文标注 CB 的历史行号/路径仅作契约考古，不再代表当前部署。
 
 ---
 
 ## 0. 给 Android 的结论摘要（先读这段）
 
-1. **后端只有一种形态**：腾讯云 CloudBase（envId `tool-d4gosudok46e0e081`，地域 `ap-shanghai`）的 **PostgreSQL + PostgREST 风格 REST 网关**，单根地址 `https://tool-d4gosudok46e0e081.api.tcloudbasegateway.com/v1/rdb/rest/` `[已核实 CB:107-126, WEB:1844, MP/cloud-config.js:23]`。**没有自建业务 API、没有 GraphQL、没有云函数承担业务读写**（云函数只做定时同步/健康巡检，与 App 无关）`[已核实 CB:120, CB:673-690]`。
+1. **后端只有一种形态**：阿里云 ECS 自建 **PostgreSQL + PostgREST 风格 REST 网关**，单根地址 `https://tool.furina.fun/v1/rdb/rest/`。**没有自建业务 API、没有 GraphQL、没有云函数承担业务读写**。2026-11-30 起 CloudBase 回滚档已移除。
 2. **鉴权两层**：① 每个请求带 `Authorization: Bearer <PUBLISHABLE_KEY>`（公开、可进客户端）；② 班级身份用 `POST rpc/class_verify` 换 **30 天有效期 token**，之后所有数据请求带 `X-Class-Token: <token>`（小程序）或 `X-Device-Id: <token>`（网页）——服务端 `auth_hdr()` **两者都认**。Android 建议统一用 `X-Class-Token`。`[已核实 CB:16-22, CB:26-52; WEB:3165; MP/cloud.js:127-137]`
 3. **个人数据全部是「按学号 sid 的单行/单键」**：`marks.id = "<sid>|<kind>|<ref>"`；`userdata.id = sid`；`fitrecs.acc = sid`；`visits.sid = sid`。RLS 只允许本人读写 `[已核实 CB:62-76, SYNC-C:42-60]`。
 4. **同步核心是 `userdata` 单行 blob v6**：11 个 section、**14 个顶层键**（`v,at,homeTools,fit,draw,group,roster,hide,tt,prefs,nick,power,water,homeToolsAt`），逐 section LWW（`remote.at[k] >= local.at[k]` 时云端赢）、推送防抖 1200 ms、拉取 TTL 60 s、离线待补发、可关闭云同步 `[已核实 WATER-C:54, SYNC-C:62-149, MP/utils/privacy.js:15]`。**注意**：任务描述里的「13 键」是加水前的旧口径，2026-11-06 增 `water` 后实际 14 键（证据 WATER-C:54）。
 5. **通知是「行 + JSON body」结构，不是 HTML 站点抓取内容**：自动通知 `notices.id = auto_<gid>`、`body = [[CLASS_NOTICE_V1]] + <JSON>`；网页用 iframe 包了一份 HTML 模板渲染（**只是网页实现手段**），小程序已证明**可以用结构化 JSON 完全原生渲染**。结论：**Android 原生渲染可行，WebView 仅作附件预览兜底** `[已核实 WEB:2470-2506, WEB:2619-2650; MP/pages/nt/nt.js:157-333; 结论为推断-高置信]`。
 6. **Android 端真正需要实现的核心端点约 15 个**（不含管理员专用与查询变体；详见 §3 与 `api/ENDPOINTS.md`）：`rpc/class_verify`、`rpc/class_members`、`rpc/class_set_role`（管理员）、`homework`(GET/POST/PATCH)、`notices`(GET lite/full、管理员 PATCH)、`marks`(GET/upsert)、`userdata`(GET/upsert)、`fitrecs`(GET/upsert/PATCH arch)、`visits`(POST/管理员 GET)、`feedback`(POST/GET/PATCH)、`power`(GET)、`power_history`(GET)、`site_assets`(GET)、`service_health`(GET 管理员)、`tt.json`(静态 GET 旧兜底)。
 7. **所有表 anon 角色基本「无 DELETE」**：删除一律软删（`homework/notices.archived`、`fitrecs.arch`、`marks.val=false`、`notices.hidden`、`userdata` 覆盖空 blob）。仅 `power/power_history` 对管理员 token 放开 DELETE `[已核实 WEB:1864-1872, MP/cloud.js:190-208; CB:152-155, CB:224-234, DDL:2026-11-05_power.sql:54-72]`。
-8. **风险提示**：CloudBase 环境 **2026-12-10 到期**（需续费/迁移），且 `class_verify`/`private.class_sessions` 的服务端实现**不在仓库内**（无法从代码核实 token 生成算法、TTL 常量、限流），见 §11 `[已核实 CB:690, 内部合规审计记录:329]`。
+8. **迁移状态**：2026-11-28 P4 切流完成，2026-11-30 移除 CloudBase 回滚档；`class_verify`/`private.class_sessions` 的服务端实现仍不在本仓库，见 §11。
 
 ---
 
@@ -34,21 +36,21 @@
 
 | 项 | 值 |
 |---|---|
-| 云厂商 | 腾讯云 CloudBase（云开发）个人版 |
-| envId | `tool-d4gosudok46e0e081` |
-| 地域 | `ap-shanghai` |
-| 数据库 | **PostgreSQL**（该环境没有文档型数据库，禁止 `db.collection()` 思路） |
+| 云厂商 | 阿里云 ECS（自建） |
+| envId | —（自建 PostgreSQL，无 CloudBase 环境） |
+| 地域 | 中国内地（阿里云杭州 ECS） |
+| 数据库 | **PostgreSQL**（禁止 `db.collection()` 思路） |
 | API 形态 | PostgREST 风格：`{REST}/v1/rdb/rest/<table>?<query>` |
-| REST 根 | `https://tool-d4gosudok46e0e081.api.tcloudbasegateway.com/v1/rdb/rest/`（结尾保留 `/`） |
-| 静态资源 | 网页在 `https://tool.furina.fun/tools/`（2026-11-23 ICP 备案通过，域名与 HTTPS 已恢复；此前 2026-11-07 暂停期转 CloudBase 快照）；课表旧兜底 `https://tool.furina.fun/tt.json` |
-| CORS | 网关只白名单了网页来源 + 自定义头 `X-Device-Id`；小程序走 `wx.request` 无 CORS 问题；**Android 原生 HTTP 无 CORS 限制**，但仍需带全请求头 `[已核实 CB:19, CB:119; 推断-Android 无浏览器预检]` |
-| 域名要求 | REST 仍走 CloudBase 网关；`tool.furina.fun` 已备案恢复，承担 ECS 账号 / 云空间 / 更新 / 地图 / PPT 媒体 / 法律全文（release 一律 https） |
+| REST 根 | `https://tool.furina.fun/v1/rdb/rest/`（结尾保留 `/`） |
+| 静态资源 | 网页在 `https://tool.furina.fun/`（ECS 静态站；课表旧兜底 `https://tool.furina.fun/tt.json`） |
+| CORS | 生产同源 `/v1/rdb/rest/*`；小程序走 `wx.request` 无 CORS 问题；**Android 原生 HTTP 无 CORS 限制** |
+| 域名要求 | REST 与 ECS 账号 / 云空间 / 更新 / 地图 / PPT 媒体 / 法律全文统一走 `tool.furina.fun`（release 一律 https） |
 
 ### 1.2 全局请求头 `[已核实 WEB:1846-1848, MP/cloud.js:127-142]`
 
 | 头 | 值 | 适用 |
 |---|---|---|
-| `Authorization` | `Bearer <PUBLISHABLE_KEY>` | **所有** CloudBase 请求（含 `class_verify`） |
+| `Authorization` | `Bearer <PUBLISHABLE_KEY>` | 仅兼容旧客户端；自建 Caddy 会剥掉，不参与鉴权 |
 | `Content-Type` | `application/json` | 所有带 body 的请求 |
 | `X-Class-Token` / `X-Device-Id` | 班级 token（二选一，服务端都认） | 除 `class_verify` 外的所有数据请求 |
 | `Prefer` | `return=representation` 或 `return=representation,resolution=merge-duplicates` | 需要返回行 / upsert 时 |
@@ -474,8 +476,8 @@ U = 所有 dq>0.05 的中位数（空=0）
    - `WorkManager` 只做低频补发（如 15 min 一次，网络可用时），不做实时同步。
 5. **安全/隐私**：不打印 token/名单内文；日志脱敏；`android:allowBackup=false` 或排除敏感偏好；导出图片不含学号/宿舍号；宿舍号仅在电费/水量页本人可见。
 6. **时区/时间**：云端 `ts` 都是 **epoch 毫秒**（bigint），`power_history.ts`/`site_assets.updated_at` 是 **timestamptz(ISO 字符串)**；`visits.slot` 是**本地时间** `YYYY-MM-DD-HH`。Android 一律用 `ZoneId.systemDefault()` 格式化，与现有网页/MP 一致。
-7. **可配置性**：把 REST base / publishable key / tt.json legacy URL 放 `BuildConfig`，避免重编译（CloudBase 2026-12-10 到期可能迁移，见 §11）。
-8. **不建议**：接 CloudBase SDK（现有两端都是裸 REST，RLS 与头契约已固定）；也不建议自己做 WebView 壳套网页（课表/通知/导出都能原生做，且网页有 646 KB 单文件 + iframe 性能债）。
+7. **可配置性**：把 REST base / publishable key / tt.json legacy URL 放 `BuildConfig`，避免重编译；CloudBase 回滚档已移除，release 固定 `selfhosted`。
+8. **不建议**：接第三方数据 SDK（现有两端都是裸 REST，RLS 与头契约已固定）；也不建议自己做 WebView 壳套网页（课表/通知/导出都能原生做，且网页有 646 KB 单文件 + iframe 性能债）。
 
 ---
 
@@ -483,12 +485,12 @@ U = 所有 dq>0.05 的中位数（空=0）
 
 | # | 待确认项 | 现状/线索 | 建议确认方式 |
 |---|---|---|---|
-| Q1 | `class_verify` / `class_members` / `auth_ok` / `auth_sid` 的**服务端实现**（token 生成算法、随机源、TTL 常量、过期清理任务、失败限流） | 仓库无 `create function public.class_verify`；`private.class_sessions` DDL 也不在库；只有文档描述「30 天」`[CB:18, CB:67; 内部合规审计记录:329]` | CloudBase 控制台 `select proname,pg_get_functiondef(oid) from pg_proc where proname like 'class_%' or proname in ('auth_ok','auth_sid','auth_admin')`（只读，管理员执行） |
+| Q1 | `class_verify` / `class_members` / `auth_ok` / `auth_sid` 的**服务端实现**（token 生成算法、随机源、TTL 常量、过期清理任务、失败限流） | 仓库无 `create function public.class_verify`；`private.class_sessions` DDL 也不在库；只有文档描述「30 天」`[CB:18, CB:67; 内部合规审计记录:329]` | ECS psql `select proname,pg_get_functiondef(oid) from pg_proc where proname like 'class_%' or proname in ('auth_ok','auth_sid','auth_admin')`（只读，管理员执行） |
 | Q2 | token 过期时各端点的**具体状态码/响应体**（401？403？还是 200+空数组） | 文档说「token 失效后页面回身份门禁」，但网页代码没有 401 处理（只是请求失败静默）；MP 失败静默 `[CB:22; WEB:2704-2722 无 401 分支]` | 用一个过期/伪造 token 实测（只读 GET），记录状态码 + body |
 | Q3 | 通知 `audience` 的完整取值与 RLS 是否最终版（`all/committee/league/sid:<学号>/admin`） | CB 记录 2026-11-04 两次迁移，均已应用；仓库无对应 SQL | 管理员身份只读 `select distinct audience from public.notices`（或查 pg_policies） |
 | Q4 | `service_health` 18 行 id 清单与 App 是否需要 | CB 列 18 行分组、13 项采集；诊断页纯管理员可选功能 `[CB:576-632; WEB:7990-8008]` | 产品决定：Android v1 可不做诊断页 |
 | Q5 | `site_config` 标准字段 | `{paused,note,paused_at}`，仅管理员读写；App 不需要 `[CB:668-671]` | 跳过 |
-| Q6 | CloudBase 环境到期（2026-12-10）后的迁移方案/新 base URL | CB 明确「到期需续费/迁移」`[CB:690]` | Lead/产品确认，App 端把 base URL 做成可配置 |
+| Q6 | CloudBase 回滚档移除后的发布/回滚口径 | 2026-11-30 已移除 cloudbase profile；release 默认 `selfhosted`，发布闸门拒绝 CloudBase | 已解决；后续只保留 ECS 备份/恢复流程 |
 | Q7 | 是否需要 Android 支持「发布通知」 | 网页手动通知发布入口已移除（只有采集管线 + 管理员编辑）；`notices` insert/update RLS 已收紧为仅管理员 `[CB:401; WEB:7515]` | 产品确认：普通用户只读通知 |
 | Q8 | `homework` 的 `done` 列是否仍写 | 前端恒写 false/读取忽略，完成走 marks `[CB:272; WEB:1989, 2675-2703]` | 保持现状即可 |
 | Q9 | 通知卡片「原始消息/附件预览」的富文本边界 | 数据是纯文本 + data URI，无 HTML 正文；网页 iframe 的富排版是模板生成 `[WEB:2482-2500]` | 原生渲染即可；专项需求再评估 WebView |

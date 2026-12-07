@@ -23,7 +23,7 @@ import kotlinx.serialization.json.longOrNull
  *
  * - 行集合兼容「数组 / 单对象 / 单元素数组」；
  * - jsonb 列（service_health.meta、diag_analysis.suggestion/flow、client_diag.detail/device）兼容
- *   对象与「JSON 字符串」两种形态（CloudBase jsonb 实测两种都出现过）；
+ *   对象与「JSON 字符串」两种形态（PostgreSQL jsonb 实测两种都出现过）；
  * - 解析结果里的 detail/device 在入库前已脱敏；展示前仍由 UI 层再调 [DiagSanitizer.sanitizeDisplay]。
  */
 object DiagParser {

@@ -472,7 +472,7 @@ private fun PrivacyContent(
                 }
                 HorizontalDivider()
                 Text(
-                    text = "数据来源：班级云服务（腾讯云 CloudBase）；本人可读写，仅用于班级工具功能。",
+                    text = "数据来源：班级云服务（ECS 自建）；本人可读写，仅用于班级工具功能。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

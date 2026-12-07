@@ -101,7 +101,7 @@ gradle/                    版本目录与 Gradle Wrapper
 | 语言 | Kotlin 2.4（协程、Serialization） |
 | UI | Jetpack Compose + Material 3（自建 Expressive 组件层） |
 | 架构 | 分层 + 单向数据流；`data` / `features` / `ui` 三层 |
-| 网络 | OkHttp + 手写 PostgREST/RPC 客户端（不接 CloudBase SDK） |
+| 网络 | OkHttp + 手写 PostgREST/RPC 客户端（不接第三方 SDK） |
 | 本地存储 | DataStore Preferences、SharedPreferences、应用私有文件 |
 | 后台任务 | WorkManager（提醒调度、离线补发、低频同步） |
 | 图片/绘制 | Compose Canvas、自绘导出卡与分享卡 |

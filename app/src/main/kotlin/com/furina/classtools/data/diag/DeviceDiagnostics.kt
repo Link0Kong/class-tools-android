@@ -199,7 +199,7 @@ object DiagEvaluator {
             reportKind = "network",
         )
 
-        // CloudBase 网关延迟
+        // 班级后端延迟
         val gatewayStatus = when {
             input.gatewayLatencyMs == null -> DiagStatus.FAIL
             input.gatewayLatencyMs > DiagThresholds.GATEWAY_FAIL_MS -> DiagStatus.FAIL
@@ -208,7 +208,7 @@ object DiagEvaluator {
         }
         checks += make(
             id = "gateway",
-            label = "CloudBase 网关延迟",
+            label = "班级后端延迟",
             status = gatewayStatus,
             value = input.gatewayLatencyMs?.let { "$it ms" } ?: "不可达",
             hint = when (gatewayStatus) {
@@ -320,7 +320,7 @@ object DiagEvaluator {
 /**
  * Android 实现：读取系统版本 / 屏幕 / 内存 / 存储 / 网络 / WebView 内核 / 本地目录可用性。
  *
- * CloudBase 网关延迟与服务器时钟由数据层（[DiagRepository.measureGateway]）测量后回填。
+ * 班级后端延迟与服务器时钟由数据层（[DiagRepository.measureGateway]）测量后回填。
  * 品牌、型号、语言、时区、API level 一律不读取（契约 v2.1 §B）。
  */
 class AndroidDeviceProbe(

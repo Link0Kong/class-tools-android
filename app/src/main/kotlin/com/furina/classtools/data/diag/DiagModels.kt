@@ -229,7 +229,7 @@ data class DiagAgentInfo(
     val version: String = "",
 )
 
-/** 网关计时探测结果（诊断页「CloudBase 网关延迟」/「时钟偏差」）。 */
+/** 网关计时探测结果（诊断页「班级后端延迟」/「时钟偏差」）。 */
 data class GatewayProbe(
     val latencyMs: Long,
     val serverEpochMs: Long? = null,

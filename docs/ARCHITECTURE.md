@@ -1,6 +1,6 @@
 # 架构设计 — 班级工具站 Android 原生 App
 
-> 目标：**真原生**（非 WebView 套壳）+ Android 17 设计语言 + 与既有 CloudBase 数据层互通。
+> 目标：**真原生**（非 WebView 套壳）+ Android 17 设计语言 + 与既有班级后端数据层互通。
 > 本文是实现的唯一架构口径；数据细节以 `docs/BACKEND_CONTRACT.md` 为准。
 
 ## 1. 设计原则

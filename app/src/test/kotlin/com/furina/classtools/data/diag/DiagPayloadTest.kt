@@ -48,7 +48,7 @@ class DiagPayloadTest {
             appVersion = "3.0.0",
             kind = "network",
             level = "warn",
-            message = "CloudBase 网关延迟 4126ms",
+            message = "班级后端延迟 4126ms",
             detail = mapOf("check" to "gateway", "latency_ms" to "4126"),
             device = device(),
             fingerprint = "fp-123",
@@ -194,7 +194,7 @@ class DiagPayloadTest {
 
     @Test
     fun fingerprint_isStableForSameAnomaly() {
-        val check = DiagCheck("gateway", "CloudBase 网关延迟", DiagStatus.FAIL, "12000 ms", reportKind = "network")
+        val check = DiagCheck("gateway", "班级后端延迟", DiagStatus.FAIL, "12000 ms", reportKind = "network")
         val first = DiagPayload.fromCheck(check, sid, "3.0.0", device(), 1L)
         val second = DiagPayload.fromCheck(check, sid, "3.0.0", device(), 2L)
         assertNotEquals(stringOf(first, "id"), stringOf(second, "id"))
@@ -204,7 +204,7 @@ class DiagPayloadTest {
 
     @Test
     fun fromCheck_includesCheckIdAndTypeSpecificDetail() {
-        val gateway = DiagCheck("gateway", "CloudBase 网关延迟", DiagStatus.WARN, "4126 ms", reportKind = "network")
+        val gateway = DiagCheck("gateway", "班级后端延迟", DiagStatus.WARN, "4126 ms", reportKind = "network")
         val gatewayRow = DiagPayload.fromCheck(
             gateway, sid, "3.0.0", device(), 1L,
             latencyMs = 4126, code = "gateway_slow",
