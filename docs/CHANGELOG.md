@@ -1,5 +1,12 @@
 # 版本记录（Android 客户端）
 
+## 1.0.1-beta3（versionCode 202）
+
+- 知识广场改为 Material 3 原生卡片：标题、摘要、作者/分类与封面组合，宽度自适应阅读区。
+- 新增加载骨架、下拉刷新、搜索清除、空态/错误态和滚动到底自动加载；分页按钮由自然的连续滚动取代。
+- 阅读 WebView 使用主题背景色、原生滚动条/过滚动策略，禁用多窗口弹出，减少暗色首帧和误导性弹窗。
+- 封面组件支持自适应尺寸，列表只在可见且前台时读取封面，保留 30 秒版本复查。
+
 ## 2026-11-30 · 移除 CloudBase 回滚档（源码）
 
 - `app/build.gradle.kts` 删除 `cloudbase` 档与 `REST_CLOUDBASE_DEFAULT`；`ct.restProfile=cloudbase` 或

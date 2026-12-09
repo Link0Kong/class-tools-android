@@ -7,21 +7,29 @@ import android.webkit.*
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -31,6 +39,7 @@ import com.furina.classtools.data.session.Session
 import com.furina.classtools.ui.components.CtTopBar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -41,73 +50,324 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
         var reader by rememberSaveable(initialLink) { mutableStateOf(initialLink?.let(KnowledgeLinks::fromShare)) }
         var query by rememberSaveable { mutableStateOf("") }
         var view by rememberSaveable { mutableStateOf("latest") }
-        var offset by rememberSaveable { mutableIntStateOf(0) }
         var refresh by remember { mutableIntStateOf(0) }
         var rows by remember { mutableStateOf<List<KnowledgeItem>>(emptyList()) }
         var total by remember { mutableIntStateOf(0) }
         var canCreate by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
-        var loading by remember { mutableStateOf(false) }
+        var moreError by remember { mutableStateOf("") }
+        var loading by remember { mutableStateOf(true) }
+        var refreshing by remember { mutableStateOf(false) }
+        var loadingMore by remember { mutableStateOf(false) }
+        val listState = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        val token = session.token
+
         if (reader != null) {
             KnowledgeWeb(session, reader!!) { reader = null; refresh++ }
         } else {
             LaunchedEffect(refresh) {
-                canCreate = !session.debug && try { repo.canCreate(session.token) }
+                canCreate = !session.debug && try { repo.canCreate(token) }
                     catch (e: CancellationException) { throw e } catch (_: Exception) { false }
             }
-            LaunchedEffect(query, view, offset, refresh) {
-                rows = emptyList(); total = 0; error = ""; loading = true
+            LaunchedEffect(query, view, refresh) {
+                val keepRows = refreshing && rows.isNotEmpty()
+                if (!keepRows) rows = emptyList()
+                total = 0
+                error = ""
+                moreError = ""
+                loading = true
                 try {
                     check(!session.debug) { "请使用已验证的班级账号打开知识广场" }
                     if (query.isNotBlank()) delay(300)
-                    val page = repo.list(query, view, offset, session.token)
-                    rows = page.items; total = page.total
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { error = e.localizedMessage ?: "连接失败，请重试" }
-                finally { loading = false }
-            }
-            Column(Modifier.fillMaxSize()) {
-                CtTopBar("知识工坊", onBack = onBack, actions = {
-                    if (canCreate) TextButton(onClick = { reader = KnowledgeLinks.reader(studio = true) }) { Text("创作") }
-                })
-                OutlinedTextField(query, { query = it; offset = 0 }, label = { Text("搜索知识文章") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("latest" to "最新", "recommended" to "推荐", "popular" to "热门", "bookmarks" to "收藏", "history" to "最近阅读")
-                        .forEach { (id, label) -> FilterChip(view == id, { view = id; offset = 0 }, { Text(label) }) }
+                    val page = repo.list(query, view, 0, token)
+                    rows = page.items
+                    total = page.total
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = e.localizedMessage ?: "连接失败，请重试"
+                } finally {
+                    loading = false
+                    refreshing = false
                 }
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (error.isNotBlank()) {
-                    Text(error, Modifier.padding(16.dp))
-                    TextButton({ refresh++ }) { Text("重新加载") }
-                } else if (!loading && rows.isEmpty()) Text("没有找到文章", Modifier.padding(16.dp))
-                val listState = rememberLazyListState()
-                val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-                LazyColumn(Modifier.weight(1f), state = listState) {
-                    items(rows, key = { it.id }) { row ->
-                        val visible by remember(row.id, listState) { derivedStateOf {
-                            listState.layoutInfo.visibleItemsInfo.any { it.key == row.id }
-                        } }
-                        Row(Modifier.fillMaxWidth().clickable { reader = KnowledgeLinks.reader(row.id) }.padding(16.dp)) {
-                            Column(Modifier.weight(1f)) {
-                                Text(row.title, style = MaterialTheme.typography.titleMedium)
-                                if (row.summary.isNotBlank()) Text(row.summary, style = MaterialTheme.typography.bodyMedium)
-                                Text(listOf(row.author, row.category).filter(String::isNotBlank).joinToString(" · "),
-                                    style = MaterialTheme.typography.labelMedium)
-                            }
-                            if (row.cover.isNotBlank() && visible && lifecycleState.isAtLeast(Lifecycle.State.RESUMED))
-                                KnowledgeCover(row, session.token, repo) { refresh++ }
+            }
+            LaunchedEffect(query, view) { listState.scrollToItem(0) }
+            fun loadMore() {
+                if (loading || refreshing || loadingMore || rows.size >= total) return
+                val at = rows.size
+                val requestQuery = query
+                val requestView = view
+                loadingMore = true
+                moreError = ""
+                scope.launch {
+                    try {
+                        val page = repo.list(requestQuery, requestView, at, token)
+                        if (requestQuery == query && requestView == view) {
+                            rows = rows + page.items
+                            total = page.total
                         }
-                        HorizontalDivider()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        moreError = e.localizedMessage ?: "加载更多失败"
+                    } finally {
+                        loadingMore = false
                     }
                 }
-                if (offset > 0 || total > 30) Row {
-                    TextButton({ offset = (offset - 30).coerceAtLeast(0) }, enabled = offset > 0) { Text("上一页") }
-                    TextButton({ offset += 30 }, enabled = offset + 30 < total) { Text("下一页") }
+            }
+            LaunchedEffect(listState, rows.size, total, loading, loadingMore) {
+                if (loading || loadingMore || rows.isEmpty() || rows.size >= total) return@LaunchedEffect
+                snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+                    .distinctUntilChanged()
+                    .collect { last -> if (last >= rows.size - 3) loadMore() }
+            }
+
+            Column(Modifier.fillMaxSize()) {
+                CtTopBar("知识工坊", onBack = onBack, actions = {
+                    if (canCreate) TextButton(onClick = { reader = KnowledgeLinks.reader(studio = true) }) {
+                        Text("创作")
+                    }
+                })
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("搜索知识文章") },
+                    placeholder = { Text("标题、作者或正文") },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "清除搜索")
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(
+                        listOf(
+                            "latest" to "最新",
+                            "recommended" to "推荐",
+                            "popular" to "热门",
+                            "bookmarks" to "收藏",
+                            "history" to "最近阅读",
+                        ),
+                        key = { it.first },
+                    ) { (id, label) ->
+                        FilterChip(
+                            selected = view == id,
+                            onClick = { view = id },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (error.isNotBlank() && rows.isNotEmpty()) {
+                    Text(
+                        error,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+                when {
+                    loading && rows.isEmpty() -> KnowledgeSkeleton(Modifier.weight(1f))
+                    error.isNotBlank() && rows.isEmpty() -> KnowledgeMessage(
+                        title = error,
+                        action = "重新加载",
+                        onAction = { refresh++ },
+                        modifier = Modifier.weight(1f),
+                    )
+                    rows.isEmpty() -> KnowledgeMessage(
+                        title = "没有找到相关文章",
+                        detail = "换个关键词，或切换到其他栏目看看。",
+                        action = "刷新",
+                        onAction = { refresh++ },
+                        modifier = Modifier.weight(1f),
+                    )
+                    else -> PullToRefreshBox(
+                        isRefreshing = refreshing,
+                        onRefresh = { refreshing = true; refresh++ },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(rows, key = { it.id }) { row ->
+                                val visible by remember(row.id, listState) {
+                                    derivedStateOf {
+                                        listState.layoutInfo.visibleItemsInfo.any { it.key == row.id }
+                                    }
+                                }
+                                KnowledgeCard(
+                                    row = row,
+                                    visible = visible && lifecycleState.isAtLeast(Lifecycle.State.RESUMED),
+                                    token = token,
+                                    repo = repo,
+                                    onOpen = { reader = KnowledgeLinks.reader(row.id) },
+                                    onCoverError = { refresh++ },
+                                )
+                            }
+                            item(key = "footer") {
+                                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    if (loadingMore) {
+                                        Row(
+                                            Modifier.padding(vertical = 16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                            Text("正在加载更多", style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    } else if (moreError.isNotBlank()) {
+                                        Text(moreError, color = MaterialTheme.colorScheme.error)
+                                        TextButton({ loadMore() }) { Text("重试") }
+                                    } else if (rows.size < total) {
+                                        TextButton({ loadMore() }) { Text("加载更多") }
+                                    } else {
+                                        Text(
+                                            "已显示全部 $total 篇",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(vertical = 18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun KnowledgeCard(
+    row: KnowledgeItem,
+    visible: Boolean,
+    token: String,
+    repo: KnowledgeRepository,
+    onOpen: () -> Unit,
+    onCoverError: () -> Unit,
+) {
+    Card(
+        onClick = onOpen,
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    row.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (row.summary.isNotBlank()) {
+                    Text(
+                        row.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    listOf(row.author, row.category).filter(String::isNotBlank).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (row.cover.isNotBlank() && visible) {
+                KnowledgeCover(
+                    item = row,
+                    token = token,
+                    repository = repo,
+                    reload = onCoverError,
+                    modifier = Modifier
+                        .size(104.dp, 58.dp)
+                        .clip(RoundedCornerShape(12.dp)),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KnowledgeSkeleton(modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        repeat(4) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.fillMaxWidth(0.72f).height(18.dp).clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant))
+                        Box(Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant))
+                        Box(Modifier.fillMaxWidth(0.42f).height(10.dp).clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant))
+                    }
+                    Box(Modifier.size(104.dp, 58.dp).clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KnowledgeMessage(
+    title: String,
+    detail: String = "",
+    action: String,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            Icons.Rounded.Search,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(34.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        if (detail.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        TextButton(onClick = onAction) { Text(action) }
     }
 }
 
@@ -165,9 +425,14 @@ private fun KnowledgeWeb(session: Session, address: String, close: () -> Unit) {
                 settings.allowFileAccess = false
                 settings.allowContentAccess = false
                 settings.setGeolocationEnabled(false)
+                settings.setSupportMultipleWindows(false)
+                settings.javaScriptCanOpenWindowsAutomatically = false
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.cacheMode = WebSettings.LOAD_NO_CACHE
                 settings.mediaPlaybackRequiresUserGesture = true
+                setBackgroundColor(colors.background.toArgb())
+                isVerticalScrollBarEnabled = false
+                overScrollMode = android.view.View.OVER_SCROLL_NEVER
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                 webChromeClient = object : WebChromeClient() {
                     override fun onPermissionRequest(request: PermissionRequest) = request.deny()

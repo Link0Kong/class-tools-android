@@ -108,7 +108,13 @@ internal object KnowledgeCoverImages {
 }
 
 @Composable
-internal fun KnowledgeCover(item: KnowledgeItem, token: String, repository: KnowledgeRepository, reload: () -> Unit) {
+internal fun KnowledgeCover(
+    item: KnowledgeItem,
+    token: String,
+    repository: KnowledgeRepository,
+    reload: () -> Unit,
+    modifier: Modifier = Modifier.padding(start = 8.dp).size(88.dp, 48.dp),
+) {
     val onInvalidated by rememberUpdatedState(reload)
     val image by produceState<Bitmap?>(null, item, token) {
         value = try { KnowledgeCoverImages.load(item, token) }
@@ -125,5 +131,5 @@ internal fun KnowledgeCover(item: KnowledgeItem, token: String, repository: Know
             }
         }
     }
-    image?.let { Image(it.asImageBitmap(), null, Modifier.padding(start=8.dp).size(88.dp,48.dp)) }
+    image?.let { Image(it.asImageBitmap(), null, modifier) }
 }
