@@ -142,7 +142,8 @@ import com.furina.classtools.ui.screens.home.HomeScreen
 import com.furina.classtools.ui.screens.home.HomeToolsEditDialogs
 import com.furina.classtools.ui.screens.home.HomeToolsEditSession
 import com.furina.classtools.ui.screens.home.rememberHomeToolsEditSession
-import com.furina.classtools.ui.screens.jw.JwEntryScreen
+import com.furina.classtools.data.jw.JwDashboardRepository
+import com.furina.classtools.ui.screens.jw.JwDashboardScreen
 import com.furina.classtools.ui.screens.map.CampusMapScreen
 import com.furina.classtools.ui.screens.me.MeStats
 import com.furina.classtools.ui.screens.me.MeStatsBuilder
@@ -963,10 +964,10 @@ fun MainNavHost(
                     localStore = container.pptLocalStore,
                 )
 
-                "jw" -> JwEntryScreen(
-                    sid = session.sid,
-                    onBack = ::back,
-                )
+                "jw" -> androidx.compose.runtime.key(session.sid, session.token) {
+                    JwDashboardScreen(session.sid, remember(container.apiClient) { JwDashboardRepository(container.apiClient) },
+                        onBack = ::back, onTimetable = { navController.navigate(Routes.tool("tt")) })
+                }
 
                 "file" -> androidx.compose.runtime.key(container.cloudSpaceRepository) {
                     var consumedFile by androidx.compose.runtime.saveable.rememberSaveable(focus) { mutableStateOf(false) }
