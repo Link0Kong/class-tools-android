@@ -181,9 +181,7 @@ object LiveUpdateNotifier {
             .setDeleteIntent(hide)
             .addAction(0, "隐藏本次展示", hide)
             .setContentIntent(ActivityLinks.open(context, watch.owner, "vote", watch.id))
-        runCatching {
-            NotificationManagerCompat.from(context).notify(watch.tag, VOTE_NOTIFICATION_ID, builder.buildLiveUpdate())
-        }
+        context.postNotification(VOTE_NOTIFICATION_ID, watch.tag) { builder.buildLiveUpdate() }
     }
 
     internal fun cancelVote(context: Context, tag: String?) {
@@ -216,9 +214,7 @@ object LiveUpdateNotifier {
             .setRequestPromotedOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_EVENT)
             .setContentIntent(openToolIntent(context, "vote"))
-        runCatching {
-            NotificationManagerCompat.from(context).notify(DEBUG_NOTIFICATION_ID, builder.buildLiveUpdate())
-        }
+        context.postNotification(DEBUG_NOTIFICATION_ID) { builder.buildLiveUpdate() }
     }
 
     fun cancelDebug(context: Context) {

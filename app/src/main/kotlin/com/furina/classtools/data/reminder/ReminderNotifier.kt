@@ -9,6 +9,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.furina.classtools.data.notify.postNotification
 import com.furina.classtools.ClassToolsApp
 import com.furina.classtools.R
 import com.furina.classtools.data.notify.LiveCapabilities
@@ -191,10 +192,7 @@ class AndroidReminderNotifier(
         if (!userReminder) {
             builder.setGroup(groupKey).setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
         }
-        val childOk = runCatching {
-            NotificationManagerCompat.from(appContext).notify(event.notificationId, builder.build())
-            true
-        }.getOrDefault(false)
+        val childOk = appContext.postNotification(event.notificationId) { builder.build() }
         if (childOk && !userReminder) {
             postGroupSummary(event, groupKey, pendingIntent)
         }
@@ -227,10 +225,7 @@ class AndroidReminderNotifier(
             .setOnlyAlertOnce(true)
             .setContentIntent(pendingIntent)
             .build()
-        runCatching {
-            NotificationManagerCompat.from(appContext)
-                .notify(ReminderGrouping.summaryId(event.kind), summary)
-        }
+        appContext.postNotification(ReminderGrouping.summaryId(event.kind)) { summary }
     }
 
     private fun canNotify(): Boolean {

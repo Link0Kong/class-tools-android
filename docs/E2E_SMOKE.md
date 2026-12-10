@@ -20,7 +20,7 @@
 | 依赖 | 说明 |
 |---|---|
 | 工具链 | JDK17 `C:\AndroidToolchain\jdk17`、SDK `C:\AndroidToolchain\sdk`、Gradle `gradle-9.9.0`（详见 `docs/TOOLCHAIN.md`） |
-| 模拟器 | AVD `ct-api37`（Android 17，`TOOLCHAIN.md` §8）；未运行脚本会自动拉起并等 `sys.boot_completed=1` |
+| 模拟器 | 用 `-AvdName` 指定独立测试机；默认优先 `ct-api37`，否则使用唯一已安装的 AVD。脚本按名称核对模拟器序列号，再安装、启动和截图。 |
 | adb | `C:\AndroidToolchain\sdk\platform-tools\adb.exe` |
 | 工程 | `<repo>\gradlew.bat`；构建加 `--no-daemon`（避免 daemon 继承 stdout 管道导致外部调用挂起），并发构建导致增量缓存冲突时自动 `clean` 重试一次 |
 

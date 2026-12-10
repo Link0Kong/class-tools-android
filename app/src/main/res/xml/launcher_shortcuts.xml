@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="timetable" android:shortcutShortLabel="@string/shortcut_timetable"
+        android:icon="@drawable/widget_icon_timetable">
+        <intent android:action="com.furina.classtools.widget.OPEN.tt"
+            android:targetClass="com.furina.classtools.MainActivity"
+            android:targetPackage="com.furina.classtools" />
+    </shortcut>
+    <shortcut android:shortcutId="tasks" android:shortcutShortLabel="@string/shortcut_tasks"
+        android:icon="@drawable/widget_icon_tasks">
+        <intent android:action="com.furina.classtools.widget.OPEN.hw"
+            android:targetClass="com.furina.classtools.MainActivity"
+            android:targetPackage="com.furina.classtools" />
+    </shortcut>
+</shortcuts>

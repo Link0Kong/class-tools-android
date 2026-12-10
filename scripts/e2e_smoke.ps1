@@ -3,11 +3,11 @@
     Android emulator E2E smoke test for ClassTools (text-driven, screenshot per step).
 
 .DESCRIPTION
-    Runs on the ct-api37 emulator (Android 17 / API 37):
+    Runs on the selected Android emulator:
       1. optionally build Debug APK (gradle :app:assembleDebug)
       2. optionally adb install -r the APK
       3. reset app data (so the identity gate shows up), launch, then walk:
-         identity -> Dev Preview -> Workbench -> All -> Draw
+         identity -> official test account -> Workbench -> All -> Draw
          -> STEP1 -> STEP2 -> STEP3 -> export image -> back -> workbench
       4. screenshot every step into artifacts/e2e/
       5. regression checks: no FATAL/ANR in logcat, exported PNG appears in gallery
@@ -34,6 +34,9 @@
 .PARAMETER BootTimeoutSec
     Max seconds to wait for the emulator to boot when it is not running. Default 180.
 
+.PARAMETER AvdName
+    Test AVD to use. Defaults to ct-api37 when installed, or the only installed AVD.
+
 .EXAMPLE
     pwsh -File .\scripts\e2e_smoke.ps1 -Build -Install
     full run: build + install + walkthrough + screenshots + regression checks
@@ -51,6 +54,7 @@ param(
     [string]$Screens = '',
     [switch]$KeepData,
     [switch]$SkipWater,
+    [string]$AvdName,
     [int]$BootTimeoutSec = 180
 )
 
@@ -67,7 +71,7 @@ $SdkRoot = Join-Path $toolRoot 'sdk'
 $Pkg     = 'com.furina.classtools.debug'
 $Act     = 'com.furina.classtools.debug/com.furina.classtools.MainActivity'
 $Apk     = Join-Path $Root 'app\build\outputs\apk\debug\app-debug.apk'
-$AvdName = 'ct-api37'
+$script:TestSerial = ''
 
 if ([string]::IsNullOrWhiteSpace($Screens)) { $Screens = Join-Path $Root 'artifacts\e2e' }
 $Screens = [IO.Path]::GetFullPath($Screens)
@@ -83,7 +87,7 @@ $LogFile = Join-Path $Screens 'run.log'
 # UI labels (base64 of UTF-8 Chinese, keeps this file ASCII)
 function U8([string]$b64) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)) }
 $L = @{
-    DevPreview     = U8 '5byA5Y+R6aKE6KeI'                            # Dev Preview (identity)
+    TestLogin      = U8 '5rWL6K+V6LSm5Y+355m75b2V'                    # official debug test login
     IdentityTitle  = U8 '6Lqr5Lu95qC46aqM'                           # identity gate title
     QuickTools     = U8 '5LuK5pel6K++56iL'                           # quick tools section
     Today          = U8 '5LuK5pel'                                   # today section
@@ -273,7 +277,8 @@ function Add-Step([string]$Name, [string]$Status, [string]$Detail, [long]$Ms) {
 }
 
 function Invoke-Adb([string[]]$AdbArgs) {
-    $out = & $Adb @AdbArgs 2>&1
+    if (-not $script:TestSerial) { throw 'No test emulator selected' }
+    $out = & $Adb -s $script:TestSerial @AdbArgs 2>&1
     return ($out | Out-String).TrimEnd()
 }
 
@@ -670,8 +675,8 @@ function Save-Shot([string]$Name) {
     # let spring/fade transitions settle so the PNG shows the final frame
     Start-Sleep -Milliseconds 600
     $path = Join-Path $Screens $Name
-    $cmd = '"' + $Adb + '" exec-out screencap -p > "' + $path + '"'
-    $null = cmd /c $cmd
+    $null = Invoke-Adb @('shell', 'screencap', '-p', '/data/local/tmp/ct-e2e-shot.png')
+    $null = Invoke-Adb @('pull', '/data/local/tmp/ct-e2e-shot.png', $path)
     if (-not (Test-Path $path)) { throw "screenshot failed: $Name" }
     $bytes = [IO.File]::ReadAllBytes($path)
     if ($bytes.Length -lt 5000 -or $bytes[0] -ne 0x89 -or $bytes[1] -ne 0x50) {
@@ -689,22 +694,39 @@ function Get-GalleryPngCount {
 }
 
 function Assert-Emulator {
-    $raw = Invoke-Adb @('devices')
-    if ($raw -match 'emulator-\d+\s+device') {
-        Write-Line 'emulator already online'
-        return
+    $avds = @(& $Emu -list-avds | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $name = $AvdName
+    if (-not $name) {
+        if ($avds -contains 'ct-api37') { $name = 'ct-api37' }
+        elseif ($avds.Count -eq 1) { $name = $avds[0] }
+        else { throw 'Choose a test AVD with -AvdName.' }
     }
-    Write-Line "emulator not online, starting AVD '$AvdName' ..."
-    if (-not (Test-Path $Emu)) { throw "emulator binary missing: $Emu" }
-    Start-Process -FilePath $Emu -ArgumentList @(
-        '-avd', $AvdName, '-no-window', '-no-audio', '-no-boot-anim',
-        '-gpu', 'swiftshader_indirect', '-no-snapshot'
-    ) -WindowStyle Hidden | Out-Null
+    if ($avds -notcontains $name) { throw "Test AVD not installed: $name" }
     $sw = [Diagnostics.Stopwatch]::StartNew()
+    $started = $false
     while ($sw.Elapsed.TotalSeconds -lt $BootTimeoutSec) {
+        foreach ($entry in (& $Adb devices)) {
+            if ($entry -match '^(emulator-\d+)\s+device\s*$') {
+                $serial = $Matches[1]
+                $active = @(& $Adb -s $serial emu avd name 2>$null)
+                if ($active -contains $name) {
+                    $script:TestSerial = $serial
+                    if ((Invoke-Adb @('shell', 'getprop', 'sys.boot_completed')).Trim() -eq '1') {
+                        Write-Line "test emulator ready: $name ($serial)"
+                        return
+                    }
+                }
+            }
+        }
+        if (-not $started -and -not $script:TestSerial) {
+            Write-Line "starting test AVD '$name'"
+            Start-Process -FilePath $Emu -ArgumentList @(
+                '-avd', $name, '-no-window', '-no-audio', '-no-boot-anim',
+                '-gpu', 'swiftshader_indirect', '-no-snapshot'
+            ) -WindowStyle Hidden | Out-Null
+            $started = $true
+        }
         Start-Sleep -Seconds 5
-        $boot = (Invoke-Adb @('shell', 'getprop', 'sys.boot_completed')).Trim()
-        if ($boot -eq '1') { Write-Line "emulator booted in $([int]$sw.Elapsed.TotalSeconds)s"; return }
     }
     throw "emulator did not boot within ${BootTimeoutSec}s"
 }
@@ -784,11 +806,12 @@ function Invoke-AppLaunch {
 }
 
 function Dump-FailureContext {
+    if (-not $script:TestSerial) { return }
     Write-Host ''
     Write-Host '================ FAILURE CONTEXT ================' -ForegroundColor Red
     $shot = Join-Path $Screens 'failure.png'
-    $cmd = '"' + $Adb + '" exec-out screencap -p > "' + $shot + '"'
-    $null = cmd /c $cmd
+    $null = Invoke-Adb @('shell', 'screencap', '-p', '/data/local/tmp/ct-e2e-failure.png')
+    $null = Invoke-Adb @('pull', '/data/local/tmp/ct-e2e-failure.png', $shot)
     Write-Host "screenshot: $shot"
     $doc = Get-UiDump
     if ($doc) {
@@ -822,20 +845,19 @@ function Invoke-Scenario {
     # STEP 0: identity gate visible
     Write-Line '--- step: identity gate'
     $swStep = [Diagnostics.Stopwatch]::StartNew()
-    $node = Wait-UiText -Label $L.DevPreview -TimeoutSec 30
+    $node = Wait-UiText -Label $L.IdentityTitle -TimeoutSec 30
     if (-not $node) {
-        $null = Wait-UiText -Label $L.IdentityTitle -TimeoutSec 5
-        throw 'identity gate not visible (no Dev Preview button)'
+        throw 'identity gate not visible'
     }
     Save-Shot '01_identity.png'
     Add-Step 'identity_gate' 'PASS' '' $swStep.ElapsedMilliseconds
 
     # STEP 1b: real identity verification failure path (no credentials needed).
-    # Fills a bogus sid/name, ticks consent and submits: this exercises the real
+    # A mismatched name on the official test identity exercises the staging
     # class_verify network round trip and the app's auth failure handling.
     Write-Line '--- step: real identity failure path'
     $swStep = [Diagnostics.Stopwatch]::StartNew()
-    Tap-UiTextInput -Label $L.SidField -Value '0000000000'
+    Tap-UiTextInput -Label $L.SidField -Value '3260799999'
     Tap-UiTextInput -Label $L.NameField -Value 'Test'
     Tap-ConsentCheckbox
     Tap-UiText -Label $L.SubmitIdentity -Exact -TimeoutSec 10
@@ -844,10 +866,10 @@ function Invoke-Scenario {
     Save-Shot '20_auth_error.png'
     Add-Step 'auth_failure_path' 'PASS' '' $swStep.ElapsedMilliseconds
 
-    # STEP 1: Dev Preview -> workbench
-    Write-Line '--- step: enter workbench (Dev Preview)'
+    # STEP 1: official test account -> workbench
+    Write-Line '--- step: enter workbench (official test account)'
     $swStep = [Diagnostics.Stopwatch]::StartNew()
-    Tap-UiText -Label $L.DevPreview -TimeoutSec 10
+    Tap-UiTextScroll -Label $L.TestLogin -TimeoutSec 10
     if (-not (Wait-UiText -Label $L.QuickTools -TimeoutSec 35)) { throw "workbench not visible ('$($L.QuickTools)' missing)" }
     # v2 workbench new structure: schedule / power / homework-due / notices / quick tools
     if (-not (Wait-UiText -Label $L.HomeDue -TimeoutSec 12)) { throw 'workbench: homework-due card missing' }
@@ -1516,9 +1538,9 @@ Add-Step 'user_guide' 'PASS' ("card carousel: first card + next=" + $guideSectio
     $null = Invoke-Adb @('shell', 'am', 'force-stop', $Pkg)
     $null = Invoke-Adb @('shell', 'pm', 'clear', $Pkg)
     $null = Invoke-Adb @('shell', 'am', 'start', '-n', $Act)
-    if (-not (Wait-UiText -Label $L.DevPreview -TimeoutSec 45)) { throw 'dark: identity page not visible' }
+    if (-not (Wait-UiText -Label $L.IdentityTitle -TimeoutSec 45)) { throw 'dark: identity page not visible' }
     Save-Shot '4x_dark_identity.png'
-    Tap-UiText -Label $L.DevPreview -TimeoutSec 10
+    Tap-UiTextScroll -Label $L.TestLogin -TimeoutSec 10
     if (-not (Wait-UiText -Label $L.QuickTools -TimeoutSec 35)) { throw 'dark: workbench not visible' }
     Save-Shot '4x_dark_workbench.png'
     Tap-UiText -Label $L.AllTab -Exact -TimeoutSec 10
@@ -1569,8 +1591,7 @@ $logcatProblems = @()
 
 try {
     Assert-Emulator
-    $device = ((Invoke-Adb @('devices')) -split "`r?`n" | Where-Object { $_ -match 'emulator-\d+\s+device' } | Select-Object -First 1)
-    Write-Line ("device: {0}" -f $device.Trim())
+    $device = $script:TestSerial
 
     if ($Build -or -not (Test-Path $Apk)) { Invoke-Build }
     if ($Install -or $Build) { Invoke-Install } else { Write-Line 'install skipped (use -Install to reinstall)' }
