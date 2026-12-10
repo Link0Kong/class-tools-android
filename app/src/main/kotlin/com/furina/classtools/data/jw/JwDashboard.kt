@@ -8,14 +8,38 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-@Serializable data class JwRecord(val title: String, val detail: String = "")
+@Serializable data class JwRecord(val title: String, val detail: String = "", val term: String = "", val highlight: String = "", val weekday: Int = 0)
 @Serializable data class JwBand(val label: String, val count: Int)
+@Serializable data class JwMetric(val label: String, val value: String)
+@Serializable data class JwPoint(val label: String, val value: Double)
+@Serializable data class JwChart(val title: String, val unit: String, val max: Double, val points: List<JwPoint>)
+@Serializable data class JwView(val term: String, val metrics: List<JwMetric>, val charts: List<JwChart>)
+@Serializable data class JwEvent(val sectionId: String, val title: String, val `when`: String, val detail: String)
 @Serializable data class JwSection(
     val id: String, val title: String, val state: String, val note: String = "",
     val items: List<JwRecord>, val bars: List<JwBand> = emptyList(),
-    val summary: String = "", val total: Int? = null,
+    val summary: String = "", val total: Int? = null, val views: List<JwView> = emptyList(),
 )
-@Serializable data class JwReport(val version: Int, val fetchedAt: String, val sections: List<JwSection>)
+@Serializable data class JwReport(val version: Int, val fetchedAt: String, val sections: List<JwSection>, val agenda: List<JwEvent> = emptyList())
+
+fun JwSection.statusText(): String {
+    val status = when (state) {
+        "ready" -> "已读完"
+        "empty" -> "暂无记录"
+        "partial" -> "部分已读"
+        "official" -> "需校方查看"
+        "expired" -> "登录已失效"
+        else -> "暂不可用"
+    }
+    return if (items.isEmpty()) status else "$status · ${items.size} 条"
+}
+
+fun JwSection.chartsFor(term: String): List<JwChart> {
+    views.firstOrNull { it.term == term }?.let { return it.charts }
+    if (bars.isEmpty() || term.isNotEmpty()) return emptyList()
+    return listOf(JwChart(if (id == "grades") "数值成绩分布" else "已读记录分布", "条",
+        bars.maxOf { it.count }.coerceAtLeast(1).toDouble(), bars.map { JwPoint(it.label, it.count.toDouble()) }))
+}
 @Serializable internal data class JwReply(
     val ok: Boolean, val job_id: String = "", val status: String = "",
     val reason: String? = null, val result: JwReport? = null,

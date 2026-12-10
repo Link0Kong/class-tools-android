@@ -18,5 +18,19 @@ class JwDashboardTest {
         assertEquals(1, parts[0].bars.single().count)
         assertEquals(null, parts[1].total)
         assertEquals("empty", parts[1].state)
+        assertEquals(1.0, parts[0].chartsFor("").single().points.single().value, 0.0)
+        assertEquals("部分已读 · 1 条", parts[0].statusText())
+    }
+
+    @Test fun termChartsAndAgendaDecodeWithoutLosingDecimalOrZero() {
+        val report = NetJson.decodeFromString<JwReport>("""{"version":1,"fetchedAt":"","agenda":[
+          {"sectionId":"exams","title":"合成课","when":"2027-01-12","detail":"考试"}],"sections":[
+          {"id":"grades","title":"成绩","state":"ready","items":[{"title":"合成课","term":"乙","highlight":"0"}],
+           "views":[{"term":"乙","metrics":[{"label":"均分","value":"72.5"}],"charts":[
+           {"title":"均分","unit":"分","max":100,"points":[{"label":"乙","value":72.5},{"label":"甲","value":0}]}]}]}]}""")
+        val part = report.sections.single()
+        assertEquals(listOf(72.5, 0.0), part.chartsFor("乙").single().points.map { it.value })
+        assertEquals("乙", part.items.single().term)
+        assertEquals("2027-01-12", report.agenda.single().`when`)
     }
 }
