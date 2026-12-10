@@ -1,12 +1,5 @@
 package com.furina.classtools.ui.screens.knowledge
 
-import android.annotation.SuppressLint
-import android.content.Intent
-import android.net.Uri
-import android.webkit.*
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,14 +17,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.furina.classtools.data.knowledge.*
@@ -41,7 +29,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 
 @Composable
 fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? = null) {
@@ -65,7 +52,7 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
         val token = session.token
 
         if (reader != null) {
-            KnowledgeWeb(session, reader!!) { reader = null; refresh++ }
+            NativeKnowledgeReader(session, reader!!) { reader = null; refresh++ }
         } else {
             LaunchedEffect(query, view, refresh) {
                 val keepRows = refreshing && rows.isNotEmpty()
@@ -386,119 +373,5 @@ private fun KnowledgeMessage(
         }
         Spacer(Modifier.height(12.dp))
         TextButton(onClick = onAction) { Text(action) }
-    }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun KnowledgeWeb(session: Session, address: String, close: () -> Unit) {
-    val context = LocalContext.current
-    val colors = MaterialTheme.colorScheme
-    val scale = LocalDensity.current.fontScale
-    val payload = JSONObject().put("type", "ct-native-session")
-        .put("session", JSONObject().put("sid", session.sid).put("token", session.token))
-        .put("theme", if (colors.background.luminance() < 0.5) "dark" else "light")
-        .put("accent", "#%06x".format(colors.primary.toArgb() and 0xffffff)).put("fontScale", scale).toString()
-    val currentPayload by rememberUpdatedState(payload)
-    var web by remember { mutableStateOf<WebView?>(null) }
-    var ready by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    var scroll by rememberSaveable(address) { mutableIntStateOf(0) }
-    val scope = rememberCoroutineScope()
-    val repository = remember { KnowledgeRepository() }
-    val downloads = remember { KnowledgeDownloads { message ->
-        android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
-    } }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        scope.launch { downloads.save(context.contentResolver, uri) }
-    }
-    var upload by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
-    var multiple by remember { mutableStateOf(false) }
-    val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        upload?.onReceiveValue(if (multiple) uris.toTypedArray() else uris.take(1).toTypedArray()); upload = null
-    }
-    DisposableEffect(downloads) { onDispose { downloads.cancel(); upload?.onReceiveValue(null); upload = null } }
-    val goBack = { if (web?.canGoBack() == true) web?.goBack() else close(); Unit }
-    BackHandler(onBack = goBack)
-    Column(Modifier.fillMaxSize()) {
-        CtTopBar("知识工坊", onBack = goBack, actions = {
-            val shareUrl = web?.url?.let(KnowledgeLinks::fromShare)
-            if (shareUrl != null) TextButton({
-                scope.launch {
-                    try {
-                        val link = repository.shareLink(shareUrl, session.token)
-                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                            .putExtra(Intent.EXTRA_TEXT, link), "分享知识文章"))
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { android.widget.Toast.makeText(context, "无法获取可访问的分享链接", android.widget.Toast.LENGTH_SHORT).show() }
-                }
-            }) { Text("分享") }
-        })
-        if (!ready && !failed) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (failed) TextButton({ failed = false; web?.reload() }) { Text("加载失败，点此重试") }
-        AndroidView(factory = { host ->
-            WebView(host).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.setGeolocationEnabled(false)
-                settings.setSupportMultipleWindows(false)
-                settings.javaScriptCanOpenWindowsAutomatically = false
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                settings.mediaPlaybackRequiresUserGesture = true
-                setBackgroundColor(colors.background.toArgb())
-                isVerticalScrollBarEnabled = false
-                overScrollMode = android.view.View.OVER_SCROLL_NEVER
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
-                webChromeClient = object : WebChromeClient() {
-                    override fun onPermissionRequest(request: PermissionRequest) = request.deny()
-                    override fun onShowFileChooser(view: WebView, result: ValueCallback<Array<Uri>>,
-                                                   params: FileChooserParams): Boolean {
-                        if (!KnowledgeLinks.isStudioPage(view.url.orEmpty())) return false
-                        upload?.onReceiveValue(null); upload = result
-                        multiple = params.mode == FileChooserParams.MODE_OPEN_MULTIPLE
-                        // Explicitly selected SAF documents may include .kmd without a registered MIME type.
-                        choose.launch(arrayOf("*/*"))
-                        return true
-                    }
-                }
-                setDownloadListener { url, _, disposition, mime, _ ->
-                    val fileName = URLUtil.guessFileName("export", disposition, mime).take(120)
-                    downloads.receive(this, url) { save.launch(fileName) }
-                }
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        val url = request.url
-                        if (request.isForMainFrame && KnowledgeLinks.isStudioPage(url.toString())) return false
-                        if (request.isForMainFrame && request.hasGesture() && url.scheme == "https") {
-                            runCatching { host.startActivity(Intent(Intent.ACTION_VIEW, url)) }
-                        }
-                        return true
-                    }
-                    override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) { ready = false; failed = false }
-                    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                        if (request.isForMainFrame) failed = true
-                    }
-                    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-                        if (request.isForMainFrame) failed = true
-                    }
-                    override fun onPageFinished(view: WebView, url: String) {
-                        if (url != view.url || !KnowledgeLinks.isStudioPage(url) || failed) return
-                        view.postWebMessage(WebMessage(currentPayload), Uri.parse(KnowledgeLinks.ORIGIN))
-                        val savedY = scroll
-                        if (savedY > 0) view.post { view.scrollTo(0, savedY) }
-                        ready = true
-                    }
-                }
-                setOnScrollChangeListener { _, _, y, _, _ -> if (ready) scroll = y }
-                web = this; loadUrl(address)
-            }
-        }, modifier = Modifier.fillMaxSize(), onRelease = { it.stopLoading(); it.destroy(); web = null })
-        LaunchedEffect(payload) {
-            web?.takeIf { ready && !failed && KnowledgeLinks.isStudioPage(it.url.orEmpty()) }?.postWebMessage(
-                WebMessage(payload), Uri.parse(KnowledgeLinks.ORIGIN))
-        }
     }
 }

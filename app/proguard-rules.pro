@@ -72,3 +72,18 @@
 -keep class com.vivo.vms.** { *; }
 -keep class com.furina.classtools.data.push.VivoPushReceiver { *; }
 -dontwarn com.vivo.**
+
+# Rhino resolves its interpreter, RegExp implementation, VM bridge and typed-array constructors by name.
+-keep class org.mozilla.javascript.Interpreter { *; }
+-keep class org.mozilla.javascript.jdk18.VMBridge_jdk18 { *; }
+-keep class org.mozilla.javascript.regexp.RegExpImpl { *; }
+-keep class org.mozilla.javascript.NativeContinuation { *; }
+-keep class org.mozilla.javascript.typedarrays.Native* { *; }
+
+# java.beans is referenced only by the optional Rhino JavaBeans converter.
+# KnowledgeEngine explicitly rejects Java objects during JSON serialization.
+-dontwarn java.beans.BeanDescriptor
+-dontwarn java.beans.BeanInfo
+-dontwarn java.beans.IntrospectionException
+-dontwarn java.beans.Introspector
+-dontwarn java.beans.PropertyDescriptor

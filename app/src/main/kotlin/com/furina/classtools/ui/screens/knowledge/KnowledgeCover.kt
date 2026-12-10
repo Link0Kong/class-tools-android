@@ -60,15 +60,17 @@ internal object KnowledgeCoverImages {
         return nodes > 0
     }
 
-    internal fun decode(mime: String, bytes: ByteArray): Bitmap? {
-        if (bytes.isEmpty() || bytes.size > MAX_BYTES) return null
+    internal fun decode(mime: String, bytes: ByteArray, article: Boolean = false): Bitmap? {
+        if (bytes.isEmpty() || bytes.size > (if (article) 4 * 1024 * 1024 else MAX_BYTES)) return null
+        val width = if (article) 800 else 320
         if (mime == "image/svg+xml") {
             val source = bytes.toString(Charsets.UTF_8)
             if (!validDiagram(source)) return null
             SVG.setInternalEntitiesEnabled(false)
             val picture = SVG.getFromString(source)
-            return Bitmap.createBitmap(320, 128, Bitmap.Config.ARGB_8888).also {
-                picture.renderToCanvas(Canvas(it), RectF(0f, 0f, 320f, 128f))
+            val height = if (article) (width / (picture.documentAspectRatio.takeIf { it.isFinite() && it > 0 } ?: 1.6f).coerceIn(0.5f, 8f)).toInt() else 128
+            return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+                picture.renderToCanvas(Canvas(it), RectF(0f, 0f, width.toFloat(), height.toFloat()))
             }
         }
         if (mime !in setOf("image/png","image/webp","image/jpeg")) return null
@@ -76,7 +78,7 @@ internal object KnowledgeCoverImages {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth.toLong()*bounds.outHeight > 4_000_000) return null
         val options = BitmapFactory.Options().apply {
-            inSampleSize = NoticeAttachmentParser.sampleSizeFor(bounds.outWidth, bounds.outHeight, 320)
+            inSampleSize = NoticeAttachmentParser.sampleSizeFor(bounds.outWidth, bounds.outHeight, width)
         }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     }
