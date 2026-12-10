@@ -129,6 +129,7 @@ object DiagPayload {
         device: JsonObject,
         now: Long,
         id: String = newId(),
+        level: String = "info",
     ): JsonObject {
         val sanitized = DiagSanitizer.sanitizeText(message, 300)
         return buildRow(
@@ -136,11 +137,11 @@ object DiagPayload {
             sid = sid,
             appVersion = appVersion,
             kind = "manual",
-            level = "info",
+            level = level,
             message = sanitized.ifBlank { "用户手动上报" },
             detail = detail,
             device = device,
-            fingerprint = fingerprint("manual", "info", "manual", sanitized),
+            fingerprint = fingerprint("manual", level, detail["check"] ?: "manual", sanitized),
             now = now,
         )
     }

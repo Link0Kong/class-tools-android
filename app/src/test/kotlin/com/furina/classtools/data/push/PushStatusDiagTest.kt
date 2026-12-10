@@ -56,6 +56,7 @@ class PushStatusDiagTest {
         assertNotNull(row)
         row!!
         assertEquals("manual", row["kind"]?.let { (it as JsonPrimitive).content })
+        assertEquals("warn", row["level"]?.let { (it as JsonPrimitive).content })
         assertEquals("3260799999", row["sid"]?.let { (it as JsonPrimitive).content })
         val detail = row["detail"]!!.jsonObject
         assertEquals("push_status", detail["check"]?.let { (it as JsonPrimitive).content })
@@ -75,6 +76,7 @@ class PushStatusDiagTest {
         assertNull(
             PushStatusDiag.buildDiagRow(snapshot, "   ", "1.0.0", device, 1L),
         )
+        assertNull(PushStatusDiag.buildDiagRow(snapshot, "3260799999", "1.0.0", device, 1L))
     }
 
     @Test

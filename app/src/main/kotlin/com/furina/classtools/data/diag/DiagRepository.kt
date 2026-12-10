@@ -98,7 +98,8 @@ class DefaultDiagRepository(
 
     override suspend fun reportClientDiag(row: JsonObject): ApiResult<Unit> {
         val body = buildJsonArray { add(row) }.toString()
-        return when (val result = api.post(CLIENT_DIAG_PATH, body)) {
+        return when (val result = api.post(CLIENT_DIAG_PATH, body,
+            prefer = "return=minimal,resolution=ignore-duplicates", notifyTokenInvalid = false)) {
             is ApiResult.Failure -> result
             is ApiResult.Success -> ApiResult.Success(Unit)
         }

@@ -24,7 +24,7 @@ private const val PUSH_DIAG_DEFER_MS = 6_000L
  *
  * 1. 从 OPPO/vivo 的本机状态存储（`oppo_push` / `vivo_push` SharedPreferences）读**上次注册状态 + 错误码**，
  *    在「通知设置」页展示（用户能直接看到「注册失败(33)」这类信息）；
- * 2. 启动后（已登录、非 debug 会话）向 `client_diag` 上报一条 `check=push_status` 的诊断行，
+ * 2. 启动后（已登录、非 debug 会话）把厂商推送失败写入 `client_diag`，
  *    服务端可按 sid/机型查询，不必依赖用户截图或 adb。
  *
  * 隐私：只上报**状态枚举 + 错误码**，不含 RegistrationID、Token、学号、姓名。
@@ -38,6 +38,7 @@ data class PushProviderStatus(
     val registrationTail: String = "",
 ) {
     val isRegistered: Boolean get() = if (provider == "vivo") state == "BOUND" else state == "REGISTERED"
+    val hasFailed: Boolean get() = state == "FAILED" || state == "BIND_FAILED"
 
     val providerTitle: String
         get() = when (provider) {
@@ -112,7 +113,7 @@ object PushStatusDiag {
         nowMillis: Long,
     ): JsonObject? {
         val session = sid.trim()
-        if (session.isEmpty()) return null
+        if (session.isEmpty() || !(snapshot.oppo.hasFailed || snapshot.vivo.hasFailed)) return null
         return DiagPayload.manualRow(
             sid = session,
             appVersion = appVersion,
@@ -120,6 +121,7 @@ object PushStatusDiag {
             detail = mapOf("check" to "push_status", "code" to snapshot.diagCode()),
             device = device,
             now = nowMillis,
+            level = "warn",
         )
     }
 
@@ -164,6 +166,7 @@ object PushStatusDiag {
             }
         }
     }
+
 
     /** 供 Application 使用的默认协程作用域（进程级，不随页面销毁）。 */
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

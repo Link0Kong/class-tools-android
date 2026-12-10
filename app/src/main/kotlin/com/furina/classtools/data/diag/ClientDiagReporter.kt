@@ -1,8 +1,11 @@
 package com.furina.classtools.data.diag
 
 import com.furina.classtools.data.network.ApiResult
+import com.furina.classtools.data.network.ApiError
 import com.furina.classtools.data.network.NetJson
 import java.io.File
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -21,6 +24,7 @@ sealed interface DiagReportOutcome {
     data object Sent : DiagReportOutcome
     data object Queued : DiagReportOutcome
     data object Skipped : DiagReportOutcome
+    data object Rejected : DiagReportOutcome
 }
 
 /** 待补发队列（崩溃/离线场景）。崩溃线程必须是同步 append。 */
@@ -28,6 +32,7 @@ interface ClientDiagPendingStore {
     fun append(row: JsonObject)
     fun readAll(): List<JsonObject>
     fun replaceAll(rows: List<JsonObject>)
+    fun discard(rows: Set<JsonObject>)
     fun size(): Int
 }
 
@@ -67,9 +72,19 @@ class FileClientDiagPendingStore(
             }
             if (!directory.exists()) directory.mkdirs()
             val text = rows.joinToString("\n") { json.encodeToString(JsonObject.serializer(), it) }
-            file.writeText(text + "\n", Charsets.UTF_8)
+            val temporary = File(directory, "$FILE_NAME.tmp")
+            try {
+                temporary.writeText(text + "\n", Charsets.UTF_8)
+                java.nio.file.Files.move(temporary.toPath(), file.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                temporary.delete()
+            }
         }
     }
+
+    @Synchronized
+    override fun discard(rows: Set<JsonObject>) = replaceAll(readAll().filterNot(rows::contains))
 
     override fun size(): Int = readAll().size
 
@@ -100,6 +115,11 @@ class InMemoryClientDiagPendingStore(
 
     @Synchronized
     override fun size(): Int = rows.size
+
+    @Synchronized
+    override fun discard(rows: Set<JsonObject>) {
+        this.rows.removeAll(rows)
+    }
 }
 
 /**
@@ -115,6 +135,7 @@ class ClientDiagRateLimiter(
     private val lastByFingerprint = HashMap<String, Long>()
     private var batchCount = 0
 
+    @Synchronized
     fun beginBatch() {
         batchCount = 0
     }
@@ -131,9 +152,9 @@ class ClientDiagRateLimiter(
 
     /** 上报失败时回滚占用（否则同条数据永远被自己的窗口挡住）。 */
     @Synchronized
-    fun rollback(fingerprint: String) {
+    fun rollback(fingerprint: String, fromBatch: Boolean = true) {
         lastByFingerprint.remove(fingerprint.ifBlank { "-" })
-        if (batchCount > 0) batchCount -= 1
+        if (fromBatch && batchCount > 0) batchCount -= 1
     }
 
     private fun allowInternal(fingerprint: String, nowMillis: Long, checkBatch: Boolean): Boolean {
@@ -167,7 +188,9 @@ class ClientDiagReporter(
     private val pending: ClientDiagPendingStore,
     private val limiter: ClientDiagRateLimiter = ClientDiagRateLimiter(),
     private val now: () -> Long = System::currentTimeMillis,
+    private val activeSid: (() -> String?)? = null,
 ) {
+    private val sending = Mutex()
     /** 每次「重新检测」或页面进入时调用，重置批次计数（每批最多 3 条）。 */
     fun beginBatch() = limiter.beginBatch()
 
@@ -177,46 +200,59 @@ class ClientDiagReporter(
     fun queue(row: JsonObject) = pending.append(row)
 
     /** 立即上报一条；限频 → Skipped；网络失败 → 入队 Queued。 */
-    suspend fun report(row: JsonObject): DiagReportOutcome {
-        val ts = rowTimestamp(row) ?: now()
+    suspend fun report(row: JsonObject): DiagReportOutcome = sending.withLock {
+        if (!ownedByActiveSession(row)) return@withLock DiagReportOutcome.Rejected
+        val ts = now()
         val fingerprint = DiagPayload.fingerprintOf(row)
-        if (!limiter.allow(fingerprint, ts)) return DiagReportOutcome.Skipped
-        return when (repository.reportClientDiag(row)) {
+        if (!limiter.allow(fingerprint, ts)) return@withLock DiagReportOutcome.Skipped
+        when (val result = repository.reportClientDiag(row)) {
             is ApiResult.Success -> DiagReportOutcome.Sent
             is ApiResult.Failure -> {
                 limiter.rollback(fingerprint)
-                pending.append(row)
-                DiagReportOutcome.Queued
+                if (result.error.isPermanentRejection()) DiagReportOutcome.Rejected else {
+                    pending.append(row)
+                    DiagReportOutcome.Queued
+                }
             }
         }
     }
 
     /** 补报本机队列（启动后在线 / 进入诊断页时调用）；返回成功条数。 */
-    suspend fun drainPending(): Int {
+    suspend fun drainPending(): Int = sending.withLock {
         val rows = pending.readAll()
-        if (rows.isEmpty()) return 0
-        val remaining = ArrayList<JsonObject>(rows.size)
+        if (rows.isEmpty()) return@withLock 0
+        val consumed = mutableSetOf<JsonObject>()
         var sent = 0
         for (row in rows) {
-            val ts = rowTimestamp(row) ?: now()
-            if (!limiter.allowDrain(DiagPayload.fingerprintOf(row), ts)) {
-                remaining.add(row)
+            if (!ownedByActiveSession(row)) continue
+            val fingerprint = DiagPayload.fingerprintOf(row)
+            if (!limiter.allowDrain(fingerprint, now())) {
+                consumed.add(row)
                 continue
             }
-            when (repository.reportClientDiag(row)) {
-                is ApiResult.Success -> sent += 1
+            when (val result = repository.reportClientDiag(row)) {
+                is ApiResult.Success -> {
+                    consumed.add(row)
+                    sent += 1
+                }
                 is ApiResult.Failure -> {
-                    limiter.rollback(DiagPayload.fingerprintOf(row))
-                    remaining.add(row)
+                    limiter.rollback(fingerprint, fromBatch = false)
+                    if (result.error.isPermanentRejection()) consumed.add(row) else break
                 }
             }
         }
-        pending.replaceAll(remaining)
-        return sent
+        if (consumed.isNotEmpty()) pending.discard(consumed)
+        sent
     }
 
-    private fun rowTimestamp(row: JsonObject): Long? =
-        (row["ts"] as? JsonPrimitive)?.longOrNull
+    private fun ownedByActiveSession(row: JsonObject): Boolean {
+        val session = activeSid ?: return true
+        val sid = session()?.trim().orEmpty()
+        return sid.isNotEmpty() && (row["sid"] as? JsonPrimitive)?.content == sid
+    }
+
+    private fun ApiError.isPermanentRejection(): Boolean =
+        this is ApiError.Http && status in setOf(400, 413, 422)
 
     companion object {
         /** 一条诊断行是否具备上报资格（kind/fingerprint/ts 合法）。 */
@@ -245,6 +281,7 @@ class CrashDiagRecorder(
     fun record(thread: Thread?, throwable: Throwable) {
         runCatching {
             val exception = throwable.javaClass.name.ifBlank { "Throwable" }
+            val sid = sidProvider()?.trim().orEmpty()
             val rawMessage = throwable.message.orEmpty()
             val message = DiagSanitizer.sanitizeText(
                 if (rawMessage.isBlank()) exception else "$exception: $rawMessage",
@@ -252,7 +289,7 @@ class CrashDiagRecorder(
             )
             val row = DiagPayload.buildRow(
                 id = DiagPayload.newId(suffixProvider()),
-                sid = sidProvider()?.trim().orEmpty(),
+                sid = sid,
                 appVersion = appVersion,
                 kind = "crash",
                 level = "error",

@@ -107,6 +107,24 @@ class ClientDiagReporterTest {
     }
 
     @Test
+    fun drain_preservesNewlyQueuedReportsAndRowsOwnedByAnotherSession() = runTest {
+        val original = row("initial", 1_000L)
+        val otherSession = JsonObject(row("other", 1_000L) + ("sid" to JsonPrimitive("9999999998")))
+        val appended = row("new", 2_000L)
+        val pending = InMemoryClientDiagPendingStore(listOf(original, otherSession))
+        val transport = FakeTransport {
+            pending.append(appended)
+            ApiResponse(201, "")
+        }
+        val reporter = ClientDiagReporter(repository(transport), pending,
+            activeSid = { (original["sid"] as JsonPrimitive).content })
+
+        assertEquals(1, reporter.drainPending())
+        assertEquals(listOf(otherSession, appended), pending.readAll())
+        assertEquals(1, transport.requests.size)
+    }
+
+    @Test
     fun reporter_batchLimitCapsAutoReportsAtThree() = runTest {
         val transport = FakeTransport { ApiResponse(201, "") }
         val reporter = ClientDiagReporter(repository(transport), InMemoryClientDiagPendingStore())

@@ -241,14 +241,16 @@ fun DiagScreen(
             var sent = 0
             var queued = 0
             var skipped = 0
+            var rejected = 0
             if (reporter != null && session.sid.isNotBlank() && session.token.isNotBlank()) {
                 reporter.beginBatch()
-                anomalies.take(3).forEach { check ->
+                anomalies.sortedByDescending { it.status == DiagStatus.FAIL }.take(3).forEach { check ->
                     val row = reportRowFor(check, input)
                     when (reporter.report(row)) {
                         com.furina.classtools.data.diag.DiagReportOutcome.Sent -> sent += 1
                         com.furina.classtools.data.diag.DiagReportOutcome.Queued -> queued += 1
                         com.furina.classtools.data.diag.DiagReportOutcome.Skipped -> skipped += 1
+                        com.furina.classtools.data.diag.DiagReportOutcome.Rejected -> rejected += 1
                     }
                 }
             }
@@ -256,7 +258,8 @@ fun DiagScreen(
                 anomalies.isEmpty() -> "全部通过"
                 sent > 0 -> "已自动上报 $sent 条异常"
                 queued > 0 -> "$queued 条异常已排队，联网后补报"
-                skipped > 0 -> "异常已存在，稍后自动去重上报"
+                rejected > 0 -> "上报未被接收，可稍后重试"
+                skipped > 0 -> "10 分钟内已上报同类异常"
                 else -> ""
             }
         } finally {
@@ -346,8 +349,9 @@ fun DiagScreen(
                 ?: DiagProbeInput(appVersion = appVersion, nowMillis = nowMillis())
             val message = when (reporterOrNull.report(reportRowFor(check, base))) {
                 com.furina.classtools.data.diag.DiagReportOutcome.Sent -> "已上报"
-                com.furina.classtools.data.diag.DiagReportOutcome.Queued -> "网络不可用，已排队补报"
+                com.furina.classtools.data.diag.DiagReportOutcome.Queued -> "已排队，连接恢复后补报"
                 com.furina.classtools.data.diag.DiagReportOutcome.Skipped -> "10 分钟内已上报过，已去重"
+                com.furina.classtools.data.diag.DiagReportOutcome.Rejected -> "上报未被接收，可稍后重试"
             }
             reportingIds = reportingIds - check.id
             CtToastBus.show(message)

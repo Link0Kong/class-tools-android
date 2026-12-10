@@ -406,6 +406,7 @@ class AppContainer(context: Context) {
     val clientDiagReporter: ClientDiagReporter = ClientDiagReporter(
         repository = diagRepository,
         pending = diagPendingStore,
+        activeSid = { activeSession?.sid },
     )
 
     // ---------------------------------------------------------------- 访问上报
