@@ -2,6 +2,10 @@
 
 package com.furina.classtools.ui.screens.settings
 
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -37,12 +41,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.furina.classtools.data.permission.PermissionController
 import com.furina.classtools.data.permission.PermissionType
@@ -61,6 +68,8 @@ import com.furina.classtools.ui.theme.CtShapeTokens
 import com.furina.classtools.ui.theme.CtSpace
 import com.furina.classtools.ui.theme.CtTokens
 import kotlinx.coroutines.launch
+
+private enum class NotificationAction { ENABLE, TEST }
 
 /**
  * 通知设置（v4：与鸿蒙端「通知设置」面板对齐，2026-11-21）。
@@ -93,8 +102,11 @@ fun ReminderSettingsScreen(
     val settings by settingsStore.settings.collectAsStateWithLifecycle(
         initialValue = ReminderSettings.DEFAULT,
     )
-    val notificationsGranted =
-        permissionController.state(PermissionType.NOTIFICATIONS).isGranted
+    fun permissionGranted() = permissionController.state(PermissionType.NOTIFICATIONS).isGranted &&
+        permissionController.notificationsEnabled()
+    var notificationsGranted by remember(permissionController) { mutableStateOf(permissionGranted()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { notificationsGranted = permissionGranted() }
+    var pendingAction by rememberSaveable { mutableStateOf<NotificationAction?>(null) }
     var diagnostics by remember { mutableStateOf<ReminderDiagnostics?>(null) }
     var testBusy by remember { mutableStateOf(false) }
     var testHint by remember { mutableStateOf("") }
@@ -107,6 +119,61 @@ fun ReminderSettingsScreen(
             if (updated != null) {
                 testHint = ""
                 onSettingsChanged(updated)
+            }
+        }
+    }
+
+    fun perform(action: NotificationAction) {
+        if (action == NotificationAction.ENABLE) {
+            update { it.copy(enabled = true) }
+            return
+        }
+        if (testBusy) return
+        testBusy = true
+        testHint = ""
+        scope.launch {
+            testHint = when (val result = runCatching { ReminderActions.testNotification(context) }.getOrNull()) {
+                ReminderTestNotificationResult.Sent -> "测试通知已发送，请下拉通知中心查看"
+                ReminderTestNotificationResult.PermissionMissing -> "请先在系统设置中允许通知，再发送测试"
+                is ReminderTestNotificationResult.Failed -> result.message
+                null -> "发送失败，请稍后重试"
+            }
+            testBusy = false
+        }
+    }
+
+    fun permissionReturned() {
+        notificationsGranted = permissionGranted()
+        val action = pendingAction
+        pendingAction = null
+        if (action != null && notificationsGranted) perform(action)
+        else if (action == NotificationAction.TEST) testHint = "请先允许通知，再发送测试"
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permissionReturned()
+    }
+    val settingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        permissionReturned()
+    }
+    fun withNotificationPermission(action: NotificationAction) {
+        if (pendingAction != null) return
+        if (permissionGranted()) {
+            perform(action)
+            return
+        }
+        pendingAction = action
+        val type = PermissionType.NOTIFICATIONS
+        if (permissionController.state(type).canRequest) {
+            val permissions = permissionController.permissionsToRequest(type)
+            permissionController.markRequested(type)
+            permissionLauncher.launch(permissions)
+        } else {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            runCatching { settingsLauncher.launch(intent) }.onFailure {
+                pendingAction = null
+                onOpenPermissions()
             }
         }
     }
@@ -140,10 +207,13 @@ fun ReminderSettingsScreen(
                 )
 
                 MasterCard(
-                    checked = settings.enabled,
+                    checked = settings.enabled && notificationsGranted,
                     granted = notificationsGranted,
                     moduleCount = settings.enabledCount(),
-                    onCheckedChange = { value -> update { it.copy(enabled = value) } },
+                    onCheckedChange = { value ->
+                        if (value) withNotificationPermission(NotificationAction.ENABLE)
+                        else update { it.copy(enabled = false) }
+                    },
                     onOpenPermissions = onOpenPermissions,
                 )
 
@@ -296,25 +366,7 @@ fun ReminderSettingsScreen(
                 NotifyGroup {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Button(
-                            onClick = {
-                                if (testBusy) return@Button
-                                testBusy = true
-                                testHint = ""
-                                scope.launch {
-                                    val result = runCatching {
-                                        ReminderActions.testNotification(context)
-                                    }.getOrNull()
-                                    testBusy = false
-                                    testHint = when (result) {
-                                        ReminderTestNotificationResult.Sent ->
-                                            "测试通知已发送，请下拉通知中心查看"
-                                        ReminderTestNotificationResult.PermissionMissing ->
-                                            "请先在系统设置中允许通知，再发送测试"
-                                        is ReminderTestNotificationResult.Failed -> result.message
-                                        null -> "发送失败，请稍后重试"
-                                    }
-                                }
-                            },
+                            onClick = { withNotificationPermission(NotificationAction.TEST) },
                             enabled = !testBusy,
                             modifier = Modifier
                                 .fillMaxWidth()

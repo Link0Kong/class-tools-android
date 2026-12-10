@@ -38,6 +38,12 @@ object ReminderIntentFactory {
     val TOOL_IDS: Set<String> = setOf("hw", "tt", "nt", "vote", "water", "ppt", "file")
 
     fun focusFor(key: String): String? {
+        if (key.startsWith("notice:")) {
+            val target = key.removePrefix("notice:")
+            val type = target.substringAfterLast(':', "")
+            if (ReminderPlanner.NoticeTargetType.entries.none { it.keySuffix == type }) return null
+            return target.substringBeforeLast(':').takeIf(String::isNotBlank)
+        }
         val prefix = listOf("oneshot:homework:", "oneshot:notice:", "task:", "hw-due:", "hw-new:",
             "nt-new:", "nt-signup:").firstOrNull { key.startsWith(it) } ?: return null
         val id = key.removePrefix(prefix)

@@ -111,6 +111,7 @@ class NoticeReminderPlannerTest {
         assertEquals(ReminderPlanner.NoticeTargetType.EVENT, target.type)
         assertEquals(at(11, 10, 16, 0), target.targetAtMillis)
         assertEquals("notice:g1:event", target.dedupeKey)
+        assertEquals(target.id, ReminderIntentFactory.focusFor(target.dedupeKey))
     }
 
     @Test
@@ -120,6 +121,10 @@ class NoticeReminderPlannerTest {
         assertEquals(ReminderPlanner.NoticeTargetType.DEADLINE, target.type)
         assertEquals(at(11, 10, 18, 0), target.targetAtMillis)
         assertTrue(target.action.isNotBlank())
+        val occurrence = target.copy(id = "g1@occ:20261110")
+        assertEquals(occurrence.id, ReminderIntentFactory.focusFor(occurrence.dedupeKey))
+        assertNull(ReminderIntentFactory.focusFor("notice::deadline"))
+        assertNull(ReminderIntentFactory.focusFor("nt-digest:20261110"))
     }
 
     @Test
