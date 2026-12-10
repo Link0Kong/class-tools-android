@@ -49,11 +49,12 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
         val repo = remember { KnowledgeRepository() }
         var reader by rememberSaveable(initialLink) { mutableStateOf(initialLink?.let(KnowledgeLinks::fromShare)) }
         var query by rememberSaveable { mutableStateOf("") }
-        var view by rememberSaveable { mutableStateOf("latest") }
+        var view by rememberSaveable { mutableStateOf("for_you") }
         var refresh by remember { mutableIntStateOf(0) }
         var rows by remember { mutableStateOf<List<KnowledgeItem>>(emptyList()) }
         var total by remember { mutableIntStateOf(0) }
-        var canCreate by remember { mutableStateOf(false) }
+        var cursor by remember { mutableStateOf<String?>(null) }
+        var dismissed by remember { mutableStateOf<KnowledgeItem?>(null) }
         var error by remember { mutableStateOf("") }
         var moreError by remember { mutableStateOf("") }
         var loading by remember { mutableStateOf(true) }
@@ -66,10 +67,6 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
         if (reader != null) {
             KnowledgeWeb(session, reader!!) { reader = null; refresh++ }
         } else {
-            LaunchedEffect(refresh) {
-                canCreate = !session.debug && try { repo.canCreate(token) }
-                    catch (e: CancellationException) { throw e } catch (_: Exception) { false }
-            }
             LaunchedEffect(query, view, refresh) {
                 val keepRows = refreshing && rows.isNotEmpty()
                 if (!keepRows) rows = emptyList()
@@ -82,7 +79,8 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
                     if (query.isNotBlank()) delay(300)
                     val page = repo.list(query, view, 0, token)
                     rows = page.items
-                    total = page.total
+                    cursor = page.nextCursor
+                    total = if (view == "for_you" && cursor == null) rows.size else page.total
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -102,10 +100,11 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
                 moreError = ""
                 scope.launch {
                     try {
-                        val page = repo.list(requestQuery, requestView, at, token)
+                        val page = repo.list(requestQuery, requestView, at, token, cursor)
                         if (requestQuery == query && requestView == view) {
-                            rows = rows + page.items
-                            total = page.total
+                            rows = (rows + page.items).distinctBy { it.id }
+                            cursor = page.nextCursor
+                            total = if (view == "for_you" && cursor == null) rows.size else page.total
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -125,9 +124,8 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
 
             Column(Modifier.fillMaxSize()) {
                 CtTopBar("知识工坊", onBack = onBack, actions = {
-                    if (canCreate) TextButton(onClick = { reader = KnowledgeLinks.reader(studio = true) }) {
-                        Text("创作")
-                    }
+                    TextButton(onClick = { reader = KnowledgeLinks.reader(section = "preferences") }) { Text("阅读偏好") }
+                    TextButton(onClick = { reader = KnowledgeLinks.reader(section = "notes") }) { Text("实验记录") }
                 })
                 OutlinedTextField(
                     value = query,
@@ -152,8 +150,9 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
                 ) {
                     items(
                         listOf(
+                            "for_you" to "为你推荐",
                             "latest" to "最新",
-                            "recommended" to "推荐",
+                            "recommended" to "编辑精选",
                             "popular" to "热门",
                             "bookmarks" to "收藏",
                             "history" to "最近阅读",
@@ -166,6 +165,13 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
                             label = { Text(label) },
                         )
                     }
+                }
+                dismissed?.let { previous ->
+                    TextButton(onClick = { scope.launch {
+                        try { repo.dismiss(previous.id, false, token); dismissed = null; refresh++ }
+                        catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { error = e.localizedMessage.orEmpty() }
+                    } }) { Text("撤销减少推荐") }
                 }
                 if (error.isNotBlank() && rows.isNotEmpty()) {
                     Text(
@@ -214,6 +220,11 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
                                     repo = repo,
                                     onOpen = { reader = KnowledgeLinks.reader(row.id) },
                                     onCoverError = { refresh++ },
+                                    onDismiss = { scope.launch {
+                                        try { repo.dismiss(row.id, true, token); dismissed = row; refresh++ }
+                                        catch (e: CancellationException) { throw e }
+                                        catch (e: Exception) { error = e.localizedMessage.orEmpty() }
+                                    } },
                                 )
                             }
                             item(key = "footer") {
@@ -258,6 +269,7 @@ private fun KnowledgeCard(
     repo: KnowledgeRepository,
     onOpen: () -> Unit,
     onCoverError: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
     Card(
         onClick = onOpen,
@@ -277,6 +289,12 @@ private fun KnowledgeCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (row.reason.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(row.reason, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                        TextButton(onClick = onDismiss) { Text("减少推荐") }
+                    }
+                }
                 if (row.summary.isNotBlank()) {
                     Text(
                         row.summary,

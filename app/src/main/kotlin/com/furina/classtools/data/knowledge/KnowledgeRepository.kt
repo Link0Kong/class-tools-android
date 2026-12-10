@@ -20,12 +20,12 @@ object KnowledgeLinks {
         if (!articleId.matches(key)) return null
         return ORIGIN + prefix + key
     }
-    fun reader(id: String = "", share: String = "", studio: Boolean = false): String =
+    fun reader(id: String = "", share: String = "", section: String = ""): String =
         "$ORIGIN/knowledge/".toHttpUrl().newBuilder().apply {
             addQueryParameter("native", "1")
             if (articleId.matches(id)) addQueryParameter("article", id)
             if (shareId.matches(share)) addQueryParameter("share", share)
-            if (studio) fragment("studio")
+            if (section in setOf("notes", "preferences")) fragment(section)
         }.build().toString()
 
     fun isStudioPage(raw: String): Boolean {
@@ -45,8 +45,8 @@ object KnowledgeLinks {
 }
 
 data class KnowledgeItem(val id: String, val title: String, val summary: String, val author: String, val category: String,
-    val cover: String = "", val version: Int = 0)
-data class KnowledgePage(val items: List<KnowledgeItem>, val total: Int)
+    val cover: String = "", val version: Int = 0, val reason: String = "")
+data class KnowledgePage(val items: List<KnowledgeItem>, val total: Int, val nextCursor: String? = null)
 
 class KnowledgeRepository(private val transport: HttpTransport = OkHttpTransport(
     OkHttpTransport.defaultClient().newBuilder().followRedirects(false).followSslRedirects(false).build()
@@ -62,7 +62,11 @@ class KnowledgeRepository(private val transport: HttpTransport = OkHttpTransport
         return NetJson.parseToJsonElement(response.body).jsonObject
     }
 
-    suspend fun canCreate(token: String): Boolean = get("me", token)["canCreate"]?.jsonPrimitive?.booleanOrNull == true
+    suspend fun dismiss(id: String, enabled: Boolean, token: String) {
+        val response = transport.execute(ApiRequest(HttpMethod.POST, KnowledgeLinks.ORIGIN + "/knowledge-api/articles/$id/dismiss",
+            mapOf("X-Class-Token" to token, "Content-Type" to "application/json"), buildJsonObject { put("enabled", enabled) }.toString()))
+        check(response.status in 200..299) { "更新推荐反馈失败，请重试" }
+    }
 
     suspend fun publishedVersion(id: String, token: String): Int =
         get("articles/$id/access", token).getValue("version").jsonPrimitive.int
@@ -80,16 +84,17 @@ class KnowledgeRepository(private val transport: HttpTransport = OkHttpTransport
         }.build().toString()
     }
 
-    suspend fun list(query: String, view: String, offset: Int, token: String): KnowledgePage {
+    suspend fun list(query: String, view: String, offset: Int, token: String, cursor: String? = null): KnowledgePage {
         val search = KnowledgeLinks.ORIGIN.toHttpUrl().newBuilder().addQueryParameter("q", query)
+            .apply { if (cursor != null) addQueryParameter("cursor", cursor) }
             .addQueryParameter("view", view).addQueryParameter("offset", offset.toString()).addQueryParameter("limit", "30").build()
-        val result = get("articles?" + search.encodedQuery, token)
+        val result = get((if (view == "for_you") "feed?" else "articles?") + search.encodedQuery, token)
         val items = result.getValue("items").jsonArray.map {
             val row = it.jsonObject
             fun field(name: String) = (row[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
             KnowledgeItem(field("id"), field("title"), field("summary"), field("author"), field("category"),
-                field("cover"), row["version"]?.jsonPrimitive?.intOrNull ?: 0)
+                field("cover"), row["version"]?.jsonPrimitive?.intOrNull ?: 0, field("reason"))
         }
-        return KnowledgePage(items, result["total"]?.jsonPrimitive?.intOrNull ?: items.size)
+        return KnowledgePage(items, result["total"]?.jsonPrimitive?.intOrNull ?: items.size, result["nextCursor"]?.jsonPrimitive?.contentOrNull)
     }
 }

@@ -17,6 +17,25 @@ class KnowledgeRepositoryTest {
         assertNull(KnowledgeLinks.fromShare("https://tool.furina.fun/knowledge/?article=article%2Fbad"))
     }
 
+    @Test fun feedUsesCursorAndKeepsReasonAndFeedback() = runTest {
+        val feed = KnowledgeRepository(HttpTransport { req ->
+            val uri = java.net.URI(req.url)
+            assertEquals("/knowledge-api/feed", uri.path)
+            assertTrue(uri.rawQuery.contains("cursor=batch.30"))
+            ApiResponse(200, """{"items":[{"id":"lesson","reason":"编辑精选"}],"total":2,"nextCursor":"batch.60"}""")
+        }).list("", "for_you", 30, "fixture-session", "batch.30")
+        assertEquals("编辑精选", feed.items.single().reason)
+        assertEquals("batch.60", feed.nextCursor)
+        val feedback = KnowledgeRepository(HttpTransport { req ->
+            assertEquals("POST", req.method.wire)
+            assertTrue(req.url.endsWith("/articles/lesson/dismiss"))
+            assertEquals("""{"enabled":false}""", req.body)
+            ApiResponse(200, """{"hidden":false}""")
+        })
+        feedback.dismiss("lesson", false, "fixture-session")
+        assertTrue(KnowledgeLinks.reader(section = "notes").endsWith("#notes"))
+    }
+
     @Test fun plazaSearchUsesSessionHeaderAndKeepsUnicodeQueryInOneParameter() = runTest {
         val repo=KnowledgeRepository(HttpTransport { req ->
             assertEquals("fixture-session",req.headers["X-Class-Token"])
