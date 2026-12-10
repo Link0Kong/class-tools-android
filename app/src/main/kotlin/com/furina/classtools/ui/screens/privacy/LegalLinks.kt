@@ -88,7 +88,7 @@ object LegalLinkOpener {
         if (manager == null) {
             false
         } else {
-            manager.setPrimaryClip(ClipData.newPlainText("协议完整版链接", url))
+            manager.setPrimaryClip(ClipData.newPlainText("网页链接", url))
             true
         }
     } catch (_: Throwable) {

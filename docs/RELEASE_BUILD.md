@@ -61,7 +61,7 @@ cd <项目根>
 - 版本号在 `app/build.gradle.kts` 的 `versionCode` / `versionName`；每次发布递增 `versionCode`。
 - APP 备案所需的包名/公钥/签名 MD5 可在 `apksigner verify --print-certs` 输出中取得。
 - 发布前检查：`docs/REPORT_M0_20261107.md` §4 的已知问题（隐私政策页、通知提醒等）。
-  备案号已不适用：2026-11-23 网站备案已通过（闽ICP备2026042939号-2），用户决定 APP 端不展示备案信息行。
+- 发布前核对「我的 → 关于与帮助」中的 APP 备案号 `闽ICP备2026042939号-3A` 及[工信部查询入口](https://beian.miit.gov.cn/)。
 
 ## 5. 安全红线
 

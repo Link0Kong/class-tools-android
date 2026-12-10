@@ -129,6 +129,7 @@ import com.furina.classtools.ui.components.update.updateCheckSubtitle
 import com.furina.classtools.ui.screens.me.MeStats
 import com.furina.classtools.ui.screens.me.MeStatsBuilder
 import com.furina.classtools.ui.screens.me.ReminderStatus
+import com.furina.classtools.ui.screens.privacy.LegalLinkOpener
 import com.furina.classtools.ui.screens.privacy.LegalLinks
 import com.furina.classtools.ui.screens.privacy.PrivacyPolicyDialog
 import com.furina.classtools.ui.screens.privacy.UserAgreementDialog
@@ -973,6 +974,7 @@ private fun AboutSection(
     updateStatus: UpdateCheckStatus = UpdateCheckStatus.Idle,
     onCheckUpdate: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     SectionTitle("关于与帮助")
     GroupCard {
         ActionRow(
@@ -1002,6 +1004,13 @@ private fun AboutSection(
             title = "隐私政策",
             subtitle = "摘要 · 完整版 " + LegalLinks.VERSION_LABEL,
             onClick = onShowPrivacy,
+        )
+        RowDivider()
+        ActionRow(
+            icon = Icons.Rounded.Description,
+            title = "ICP备案号",
+            subtitle = "闽ICP备2026042939号-3A",
+            onClick = { LegalLinkOpener.openOrCopy(context, "https://beian.miit.gov.cn/") },
         )
         RowDivider()
         ActionRow(
