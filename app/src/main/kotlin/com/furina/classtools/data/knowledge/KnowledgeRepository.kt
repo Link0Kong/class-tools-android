@@ -48,18 +48,29 @@ data class KnowledgeItem(val id: String, val title: String, val summary: String,
     val cover: String = "", val version: Int = 0, val reason: String = "")
 data class KnowledgePage(val items: List<KnowledgeItem>, val total: Int, val nextCursor: String? = null)
 
+/** 知识服务返回的错误；保留状态码，让调用方识别旧版服务缺少的接口（404）并降级。 */
+class KnowledgeHttpException(val status: Int, message: String) : IllegalStateException(message)
+
+/** `/me` 中客户端实际使用的服务能力。旧版服务不返回 `feedEnabled`，按未启用处理。 */
+data class KnowledgeProfile(val feedEnabled: Boolean = false)
+
 class KnowledgeRepository(private val transport: HttpTransport = OkHttpTransport(
     OkHttpTransport.defaultClient().newBuilder().followRedirects(false).followSslRedirects(false).build()
 )) {
     private suspend fun get(path: String, token: String): JsonObject {
         val response = transport.execute(ApiRequest(HttpMethod.GET, KnowledgeLinks.ORIGIN + "/knowledge-api/" + path,
             mapOf("X-Class-Token" to token, "Cache-Control" to "no-store", "Accept" to "application/json")))
-        require(response.status in 200..299) { when (response.status) {
+        if (response.status !in 200..299) throw KnowledgeHttpException(response.status, when (response.status) {
             401 -> "班级身份已失效，请重新登录"
             403 -> "没有访问权限"
             else -> "知识服务暂不可用（HTTP ${response.status}）"
-        } }
+        })
         return NetJson.parseToJsonElement(response.body).jsonObject
+    }
+
+    suspend fun profile(token: String): KnowledgeProfile {
+        val result = get("me", token)
+        return KnowledgeProfile(feedEnabled = result["feedEnabled"]?.jsonPrimitive?.booleanOrNull == true)
     }
 
     suspend fun dismiss(id: String, enabled: Boolean, token: String) {

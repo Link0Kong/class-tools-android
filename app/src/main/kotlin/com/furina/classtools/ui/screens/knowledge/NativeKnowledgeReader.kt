@@ -125,24 +125,31 @@ internal fun NativeKnowledgeReader(
                             "api",
                             "offlineRuntime" -> {
                                 val runtime = e.getString("kind") == "offlineRuntime"
+                                val path = e.optString("path")
                                 val result =
                                     api.read(
-                                        e.optString("path"),
+                                        path,
                                         e.optString("method", "GET"),
                                         e.optString("body"),
                                         e.optBoolean("anonymous"),
                                         runtime,
                                     )
                                 val text = result.bytes.toString(Charsets.UTF_8)
-                                reply
-                                    .put("status", result.status)
-                                    .put(
-                                        "data",
-                                        if (runtime) text
-                                        else
-                                            runCatching { JSONObject(text) }
-                                                .getOrDefault(JSONObject()),
-                                    )
+                                if (result.status == 404 && path.startsWith("feed?")) {
+                                    // 旧版知识服务没有 /feed：相关阅读降级为空列表，不把 404 显示给读者。
+                                    reply.put("status", 200)
+                                        .put("data", JSONObject().put("items", JSONArray()))
+                                } else {
+                                    reply
+                                        .put("status", result.status)
+                                        .put(
+                                            "data",
+                                            if (runtime) text
+                                            else
+                                                runCatching { JSONObject(text) }
+                                                    .getOrDefault(JSONObject()),
+                                        )
+                                }
                             }
                             "save",
                             "poster" -> {

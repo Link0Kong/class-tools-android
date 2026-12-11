@@ -58,4 +58,26 @@ class KnowledgeRepositoryTest {
         assertEquals("https://tool.furina.fun/knowledge/?article=lesson&share=current-capability",
             public.shareLink(KnowledgeLinks.reader("lesson"),"fixture-session"))
     }
+
+    @Test fun profileTreatsMissingCapabilityFlagAsDisabled() = runTest {
+        val older = KnowledgeRepository(HttpTransport { req ->
+            assertEquals("/knowledge-api/me", java.net.URI(req.url).path)
+            ApiResponse(200, """{"sid":"99990002","canCreate":false}""")
+        })
+        assertFalse(older.profile("fixture-session").feedEnabled)
+
+        val current = KnowledgeRepository(HttpTransport { ApiResponse(200, """{"feedEnabled":true}""") })
+        assertTrue(current.profile("fixture-session").feedEnabled)
+    }
+
+    @Test fun missingRouteKeepsStatusForFallback() = runTest {
+        val repo = KnowledgeRepository(HttpTransport { req ->
+            assertEquals("/knowledge-api/feed", java.net.URI(req.url).path)
+            ApiResponse(404, """{"error":{"code":"Not Found","message":"The requested URL was not found"}}""")
+        })
+        val failure = runCatching { repo.list("", "for_you", 0, "fixture-session") }.exceptionOrNull()
+        assertTrue(failure is KnowledgeHttpException)
+        assertEquals(404, (failure as KnowledgeHttpException).status)
+        assertEquals("知识服务暂不可用（HTTP 404）", failure.message)
+    }
 }

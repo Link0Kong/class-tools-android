@@ -31,12 +31,19 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 @Composable
-fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? = null) {
+fun KnowledgeScreen(
+    session: Session,
+    onBack: () -> Unit,
+    initialLink: String? = null,
+    repository: KnowledgeRepository? = null,
+) {
     key(session.sid, session.token) {
-        val repo = remember { KnowledgeRepository() }
+        val repo = remember { repository ?: KnowledgeRepository() }
         var reader by rememberSaveable(initialLink) { mutableStateOf(initialLink?.let(KnowledgeLinks::fromShare)) }
         var query by rememberSaveable { mutableStateOf("") }
         var view by rememberSaveable { mutableStateOf("for_you") }
+        // null = 能力尚未确认。旧版知识服务没有 /feed，确认后回退到普通列表。
+        var feedEnabled by remember { mutableStateOf<Boolean?>(null) }
         var refresh by remember { mutableIntStateOf(0) }
         var rows by remember { mutableStateOf<List<KnowledgeItem>>(emptyList()) }
         var total by remember { mutableIntStateOf(0) }
@@ -54,7 +61,22 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
         if (reader != null) {
             NativeKnowledgeReader(session, reader!!) { reader = null; refresh++ }
         } else {
-            LaunchedEffect(query, view, refresh) {
+            LaunchedEffect(session.sid, session.token) {
+                feedEnabled = if (session.debug) false else try {
+                    repo.profile(token).feedEnabled
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // 服务尚未升级或暂时不可用：按未启用推荐处理，普通列表仍可读取。
+                    false
+                }
+            }
+            LaunchedEffect(query, view, refresh, feedEnabled) {
+                val feed = feedEnabled ?: return@LaunchedEffect
+                if (view == "for_you" && !feed) {
+                    view = "latest"
+                    return@LaunchedEffect
+                }
                 val keepRows = refreshing && rows.isNotEmpty()
                 if (!keepRows) rows = emptyList()
                 total = 0
@@ -68,11 +90,23 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
                     rows = page.items
                     cursor = page.nextCursor
                     total = if (view == "for_you" && cursor == null) rows.size else page.total
+                    loading = false
+                    refreshing = false
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: KnowledgeHttpException) {
+                    val fallback = knowledgeFallbackView(view, e)
+                    if (fallback != null) {
+                        // 旧版服务没有推荐接口：静默切到普通列表，不把 404 显示给读者。
+                        feedEnabled = false
+                        view = fallback
+                    } else {
+                        error = e.localizedMessage ?: "连接失败，请重试"
+                        loading = false
+                        refreshing = false
+                    }
                 } catch (e: Exception) {
                     error = e.localizedMessage ?: "连接失败，请重试"
-                } finally {
                     loading = false
                     refreshing = false
                 }
@@ -111,8 +145,11 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
 
             Column(Modifier.fillMaxSize()) {
                 CtTopBar("知识工坊", onBack = onBack, actions = {
-                    TextButton(onClick = { reader = KnowledgeLinks.reader(section = "preferences") }) { Text("阅读偏好") }
-                    TextButton(onClick = { reader = KnowledgeLinks.reader(section = "notes") }) { Text("实验记录") }
+                    // 阅读偏好与实验记录随推荐能力一起上线；旧版服务没有这些路由。
+                    if (feedEnabled == true) {
+                        TextButton(onClick = { reader = KnowledgeLinks.reader(section = "preferences") }) { Text("阅读偏好") }
+                        TextButton(onClick = { reader = KnowledgeLinks.reader(section = "notes") }) { Text("实验记录") }
+                    }
                 })
                 OutlinedTextField(
                     value = query,
@@ -136,14 +173,7 @@ fun KnowledgeScreen(session: Session, onBack: () -> Unit, initialLink: String? =
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(
-                        listOf(
-                            "for_you" to "为你推荐",
-                            "latest" to "最新",
-                            "recommended" to "编辑精选",
-                            "popular" to "热门",
-                            "bookmarks" to "收藏",
-                            "history" to "最近阅读",
-                        ),
+                        knowledgeViews(feedEnabled),
                         key = { it.first },
                     ) { (id, label) ->
                         FilterChip(
