@@ -1,5 +1,14 @@
 package com.furina.classtools.ui.screens.knowledge
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import com.furina.classtools.ui.theme.rememberReduceMotion
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -59,6 +68,15 @@ internal fun NativeKnowledgeReader(
     var page by remember(address, session.token) { mutableStateOf(JSONObject()) }
     var error by remember(address, session.token) { mutableStateOf("") }
     val values = remember(address, session.token) { mutableStateMapOf<String, String>() }
+    val reduceMotion = rememberReduceMotion()
+    var liveJob by remember { mutableStateOf<Job?>(null) }
+    fun refreshLab(id: String, immediate: Boolean = false) {
+        liveJob?.cancel()
+        liveJob = scope.launch {
+            if (!immediate) delay(45)
+            events.trySend(event("labInput").put("key",id).put("values", JSONObject(values.toMap())))
+        }
+    }
     val changed = remember(address, session.token) { mutableMapOf<String, String>() }
     var export by remember(address, session.token) { mutableStateOf<ByteArray?>(null) }
     val picker =
@@ -81,6 +99,7 @@ internal fun NativeKnowledgeReader(
                 }
         }
     fun action(key: String) {
+        liveJob?.cancel()
         events.trySend(event("action").put("key", key).put("values", JSONObject(values.toMap())))
         changed.clear()
     }
@@ -106,6 +125,8 @@ internal fun NativeKnowledgeReader(
                     .put("section", link.fragment ?: "home")
                     .put("article", link.getQueryParameter("article") ?: "")
                     .put("share", link.getQueryParameter("share") ?: "")
+                    .put("lab", link.getQueryParameter("lab") ?: "")
+                    .put("block", link.getQueryParameter("block") ?: "")
             )
             for (input in events) {
                 if (input.optString("type") == "reply" && changed.isNotEmpty()) {
@@ -155,7 +176,7 @@ internal fun NativeKnowledgeReader(
                             }
                             "copy" -> context.getSystemService(android.content.ClipboardManager::class.java)
                                 ?.setPrimaryClip(android.content.ClipData.newPlainText("代码",e.getString("text")))
-                            "delay" -> delay(e.getString("text").toLong().coerceIn(100L,3000L))
+                            "delay" -> delay(e.getString("text").toLong().coerceIn(40L,3000L))
                             "file" -> {
                                 val r = api.read(e.getString("path"), anonymous=e.optBoolean("anonymous"))
                                 check(r.status == 200) { "文件不可用，请重新验证权限" }
@@ -207,18 +228,33 @@ internal fun NativeKnowledgeReader(
     }
     LaunchedEffect(owner, events) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (isActive) {
-                events.trySend(event("resume"))
-                delay(30_000)
-            }
+            try {
+                while (isActive) {
+                    events.trySend(event("resume"))
+                    delay(30_000)
+                }
+            } finally { events.trySend(event("pause")) }
         }
     }
     val state = rememberLazyListState()
-    LaunchedEffect(page.optString("key")) { state.scrollToItem(0) }
-    LaunchedEffect(page.optString("jump")) {
+    val route = page.optString("key")
+    val populated = page.optJSONArray("cards")?.length()?.let { it > 0 } == true
+    val entrance = remember(route, populated) { Animatable(if (populated && !reduceMotion) 0f else 1f) }
+    var expanding by remember(route) { mutableStateOf(false) }
+    var manual by remember(route) { mutableStateOf(false) }
+    LaunchedEffect(route,populated,page.optString("jump")) {
         val id = page.optString("jump")
         val index = page.objects("cards").indexOfFirst { it.optString("anchor")==id }
-        if(id.isNotEmpty() && index>=0)state.scrollToItem(index)
+        if(id.isNotEmpty() && index>=0) state.scrollToItem(index)
+        else if (!populated) state.scrollToItem(0)
+        if (entrance.value < 1f) {
+            expanding = id.isEmpty() && route.startsWith("article/")
+            if (reduceMotion) entrance.snapTo(1f)
+            else entrance.animateTo(1f, tween(if(expanding) 285 else 145))
+        }
+    }
+    LaunchedEffect(state,route) {
+        snapshotFlow { state.isScrollInProgress }.collect { if(it) manual=true }
     }
     LaunchedEffect(events,state) {
         snapshotFlow {
@@ -226,10 +262,12 @@ internal fun NativeKnowledgeReader(
             val cards = page.objects("cards")
             val index = visible.firstOrNull()?.index ?: 0
             val anchor = cards.getOrNull(index)?.optString("anchor").orEmpty()
-            anchor to (visible.isNotEmpty() && visible.last().index >= cards.size - 2)
-        }.distinctUntilChanged().collect { (anchor,more) ->
-            if(page.optString("key").startsWith("article/"))
-                events.trySend(event("viewport").put("key",anchor).put("more",more).put("values",JSONObject(values.toMap())))
+            val ids = visible.mapNotNull { cards.getOrNull(it.index)?.optString("anchor") }
+            Triple(anchor, visible.isNotEmpty() && visible.last().index >= cards.size - 2, ids)
+        }.distinctUntilChanged().collect { (anchor,more,ids) ->
+            if(page.optString("key").startsWith("article/") && ids.isNotEmpty())
+                events.trySend(event("viewport").put("manual",manual).put("key",anchor).put("more",more)
+                    .put("visible",JSONArray(ids)).put("values",JSONObject(values.toMap())))
         }
     }
     Column(Modifier.fillMaxSize()) {
@@ -243,6 +281,10 @@ internal fun NativeKnowledgeReader(
         if (feedback.isNotBlank())
             Text(feedback, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error)
         LazyColumn(
+            modifier = Modifier.graphicsLayer {
+                alpha = entrance.value
+                if (expanding && !reduceMotion) { scaleX = .93f + .07f*alpha; scaleY = scaleX }
+            },
             state = state,
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -250,21 +292,68 @@ internal fun NativeKnowledgeReader(
             val cards = page.objects("cards")
             items(cards.size) { i ->
                 val c = cards[i]
-                Card(Modifier.fillMaxWidth()) {
+                val kind = c.optString("style")
+                val paper = kind == "prose"
+                val lab = kind == "lab" || kind == "sequence"
+                val palette = MaterialTheme.colorScheme
+                Card(
+                    modifier=Modifier.fillMaxWidth(),
+                    shape=RoundedCornerShape(if(paper) 8.dp else 22.dp),
+                    colors=CardDefaults.cardColors(containerColor=when {
+                        lab -> palette.surfaceContainerHigh
+                        paper -> palette.surface
+                        kind == "hero" -> palette.secondaryContainer
+                        else -> palette.surfaceContainerLow
+                    })
+                ) {
                     Column(
-                        Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        Modifier.padding(if (paper) 18.dp else 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (c.optString("title").isNotEmpty())
-                            Text(c.getString("title"), style = MaterialTheme.typography.titleLarge)
-                        c.optJSONArray("lines")?.strings()?.forEach {
-                            Text(
-                                it,
-                                fontSize = (16 * page.optDouble("scale",1.0)).sp,
-                                fontFamily =
-                                    if (c.optString("style") == "code") FontFamily.Monospace
-                                    else null,
-                            )
+                            Text(c.getString("title"), style = if(kind=="hero") MaterialTheme.typography.headlineMedium
+                                else MaterialTheme.typography.titleLarge, fontWeight=FontWeight.SemiBold,
+                                fontFamily=if(kind=="hero")FontFamily.Serif else null)
+                        if (c.has("progress")) LinearProgressIndicator(
+                            progress = { c.optDouble("progress",0.0).toFloat().coerceIn(0f,1f) },
+                            modifier = Modifier.fillMaxWidth())
+                        c.optJSONArray("lines")?.strings()?.forEachIndexed { n, line ->
+                            val style = c.optJSONArray("lineStyles")?.optString(n).orEmpty()
+                            val heading = style.startsWith("h")
+                            val size = (when(style) { "h1" -> 26; "h2" -> 23; else -> if(heading)20 else 16 } *
+                                page.optDouble("scale",1.0))
+                            Text(line,
+                                fontSize=size.sp, lineHeight=(size * if(paper) 1.82 else 1.5).sp,
+                                fontWeight=if (heading || style=="strong") FontWeight.SemiBold else FontWeight.Normal,
+                                fontFamily=when {
+                                    heading -> FontFamily.Serif
+                                    kind=="code" || style=="code" -> FontFamily.Monospace
+                                    else -> null
+                                })
+                        }
+                        val cells = c.objects("cells")
+                        if (cells.isNotEmpty()) Row(
+                            Modifier.fillMaxWidth().background(Color(0xFF142D49),RoundedCornerShape(14.dp))
+                                .horizontalScroll(rememberScrollState()).padding(14.dp),
+                            horizontalArrangement=Arrangement.spacedBy(6.dp)
+                        ) {
+                            for (cell in cells) {
+                                val active=cell.optBoolean("active")
+                                val value=cell.optString("value")
+                                val slide=remember(value) { Animatable(if(reduceMotion)0f else cell.optInt("shift")*50f) }
+                                LaunchedEffect(value) {
+                                    val ms=cell.optInt("duration")
+                                    if(ms>0 && !reduceMotion) slide.animateTo(0f,tween(ms)) else slide.snapTo(0f)
+                                }
+                                Text(value, modifier=Modifier.offset { androidx.compose.ui.unit.IntOffset(slide.value.dp.roundToPx(),0) }
+                                    .widthIn(min=44.dp).background(when {
+                                        active -> Color(0xFF99F1DC)
+                                        cell.optBoolean("changed") -> Color(0xFF176982)
+                                        else -> Color(0xFF355578)
+                                    },RoundedCornerShape(9.dp)).padding(9.dp),
+                                    color=if(active)Color(0xFF142D49) else Color.White,
+                                    textAlign=TextAlign.Center,fontWeight=FontWeight.Bold)
+                            }
                         }
                         for (m in c.objects("media")) NativeKnowledgeImage(m, api)
                         val graph = c.objects("graph")
@@ -313,6 +402,7 @@ internal fun NativeKnowledgeReader(
                             val change: (String) -> Unit = {
                                 values[id] = it
                                 changed[id] = it
+                                if (kind=="lab") refreshLab(id)
                             }
                             if (f.optBoolean("range")) {
                                 val min = f.getDouble("min").toFloat()
@@ -329,6 +419,7 @@ internal fun NativeKnowledgeReader(
                                         )
                                     },
                                     valueRange = min..max,
+                                    onValueChangeFinished = { if(kind=="lab") refreshLab(id,true) },
                                 )
                             } else if (opts.isEmpty())
                                 OutlinedTextField(

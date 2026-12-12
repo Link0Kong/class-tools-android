@@ -20,11 +20,13 @@ object KnowledgeLinks {
         if (!articleId.matches(key)) return null
         return ORIGIN + prefix + key
     }
-    fun reader(id: String = "", share: String = "", section: String = ""): String =
+    fun reader(id: String = "", share: String = "", section: String = "", lab: String = "", block: String = ""): String =
         "$ORIGIN/knowledge/".toHttpUrl().newBuilder().apply {
             addQueryParameter("native", "1")
             if (articleId.matches(id)) addQueryParameter("article", id)
             if (shareId.matches(share)) addQueryParameter("share", share)
+            if (lab.matches(Regex("[a-zA-Z0-9_-]{1,1160}"))) addQueryParameter("lab",lab)
+            if (articleId.matches(block)) addQueryParameter("block",block)
             if (section in setOf("notes", "preferences")) fragment(section)
         }.build().toString()
 
@@ -40,7 +42,13 @@ object KnowledgeLinks {
         val id = url.queryParameter("article")?.takeIf(articleId::matches) ?: return null
         val share = url.queryParameter("share").orEmpty()
         if (share.isNotEmpty() && !shareId.matches(share)) return null
-        return reader(id, share)
+        val lab = url.queryParameter("lab")?.let {
+            if (it.matches(Regex("[A-Za-z0-9_-]{1,1160}"))) it else "invalid"
+        }.orEmpty()
+        val link = reader(id, share, lab = lab, block = url.queryParameter("block").orEmpty())
+        // MainActivity and the reader both validate this URL. Keep the public length limit
+        // inclusive even when the internal native marker would push it over the boundary.
+        return if (link.length <= 1200) link else link.replace("?native=1&", "?")
     }
 }
 

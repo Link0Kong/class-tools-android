@@ -346,6 +346,8 @@ private fun KnowledgeCard(
             verticalAlignment = Alignment.Top,
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                if(row.category.isNotBlank()) Text(row.category,style=MaterialTheme.typography.labelMedium,
+                    color=MaterialTheme.colorScheme.primary)
                 Text(
                     row.title,
                     style = MaterialTheme.typography.titleMedium,
@@ -368,10 +370,12 @@ private fun KnowledgeCard(
                     )
                 }
                 Text(
-                    listOf(row.author, row.category, if (row.progress > 0) "已读 "+(row.progress*100).toInt()+"%" else "").filter(String::isNotBlank).joinToString(" · "),
+                    listOf(row.author, if (row.progress > 0) "已读 "+(row.progress*100).toInt()+"%" else "").filter(String::isNotBlank).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (row.progress>0) LinearProgressIndicator(
+                    progress={row.progress.toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth())
             }
             if (row.cover.isNotBlank() && visible) {
                 KnowledgeCover(
@@ -380,8 +384,8 @@ private fun KnowledgeCard(
                     repository = repo,
                     reload = onCoverError,
                     modifier = Modifier
-                        .size(104.dp, 58.dp)
-                        .clip(RoundedCornerShape(12.dp)),
+                        .size(108.dp, 88.dp)
+                        .clip(RoundedCornerShape(16.dp)),
                 )
             }
         }

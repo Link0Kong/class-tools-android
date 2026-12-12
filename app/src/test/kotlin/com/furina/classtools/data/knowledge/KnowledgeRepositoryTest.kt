@@ -17,6 +17,17 @@ class KnowledgeRepositoryTest {
         assertNull(KnowledgeLinks.fromShare("https://tool.furina.fun/knowledge/?article=article%2Fbad"))
     }
 
+    @Test fun sharedLabSurvivesBothRouteChecksWithoutCopyingUnrelatedFields() {
+        val base = "https://tool.furina.fun/knowledge/?article=example&lab="
+        val url = base + "a".repeat(1200 - base.length)
+        assertEquals(url, KnowledgeLinks.fromShare(KnowledgeLinks.fromShare(url)!!))
+        assertNull(KnowledgeLinks.fromShare(url + "a"))
+        val route = KnowledgeLinks.fromShare(base + "a-B_c&notes=remove&block=plot")!!
+        assertTrue(route.endsWith("&lab=a-B_c&block=plot"))
+        assertFalse(route.contains("notes"))
+        assertTrue(KnowledgeLinks.fromShare(base + "bad%2Fkey")!!.endsWith("&lab=invalid"))
+    }
+
     @Test fun feedUsesCursorAndKeepsReasonAndFeedback() = runTest {
         val feed = KnowledgeRepository(HttpTransport { req ->
             val uri = java.net.URI(req.url)
