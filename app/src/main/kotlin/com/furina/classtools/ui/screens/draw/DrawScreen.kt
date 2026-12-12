@@ -149,6 +149,7 @@ fun DrawScreen(
 
     var panel by remember { mutableStateOf<String?>(null) }
     var title by rememberSaveable { mutableStateOf("") }
+    var editingLabels by rememberSaveable { mutableStateOf(false) }
     var labelText by rememberSaveable { mutableStateOf("") }
     var adjusting by rememberSaveable { mutableStateOf(false) }
     var receipt by remember { mutableStateOf<com.furina.classtools.features.draw.DrawReceipt?>(null) }
@@ -279,7 +280,7 @@ fun DrawScreen(
                     item(key = "parameters", contentType = "parameters") {
                         androidx.compose.material3.OutlinedTextField(value = title, onValueChange = {
                             if (it.codePointCount(0,it.length) <= 40) title = it
-                        }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("抽签名称 · 默认随机抽签") })
+                        }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("抽签名称（选填）") }, placeholder = { Text("例如 第十二周值日安排") })
                         if (container != null) androidx.compose.foundation.layout.Row {
                             TextButton(enabled = labels != null, onClick = {
                                 panel = panelOptions("plan",config,title,labels.orEmpty(),rosterSeats)
@@ -287,9 +288,41 @@ fun DrawScreen(
                             TextButton(onClick = { panel = "{}" }) { Text("预约管理") }
                             TextButton(onClick = { panel = """{"action":"records"}""" }) { Text("抽签记录") }
                         }
-                        if (showOptions) androidx.compose.material3.OutlinedTextField(value = labelText,
-                            onValueChange = { labelText = it },isError = labels == null,modifier = Modifier.fillMaxWidth(),
-                            label = { Text("名称映射 · 每行 序号 名称") })
+                        TextButton(onClick = { editingLabels = !editingLabels }) {
+                            Text(when {
+                                editingLabels -> "收起号码名称"
+                                labels == null -> "请检查号码名称"
+                                labels.isEmpty() -> "给号码起名（选填）"
+                                else -> "编辑号码名称 · 已起名 "+labels.size+" 个"
+                            })
+                        }
+                        if (editingLabels) {
+                            val pool = (validation as? DrawValidation.Valid)?.numbers
+                            Text("抽到 1 号时可显示「1 · 星河组」。起名不会改变抽签范围。",
+                                style = MaterialTheme.typography.bodyMedium)
+                            androidx.compose.material3.OutlinedTextField(value = labelText,
+                                onValueChange = { labelText = it }, isError = labels == null,
+                                modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6,
+                                label = { Text("每行一个号码和名称，用空格分开") },
+                                placeholder = { Text("1 星河组\n2 海洋组\n3 森林组") },
+                                supportingText = { Text(if (labels == null) "最多 300 个号码，每个名称 1 到 40 字"
+                                    else "可粘贴表格的两列。只填名称时，从 1 号开始编号。请用组名或代号。") })
+                            if (labelText.isBlank() && !pool.isNullOrEmpty()) {
+                                TextButton(onClick = {
+                                    labelText = pool.take(3).mapIndexed { i, n ->
+                                        "$n " + listOf("星河组","海洋组","森林组")[i]
+                                    }.joinToString("\n")
+                                }) { Text("填入示例") }
+                            } else if (!labels.isNullOrEmpty()) {
+                                val active = labels.filterKeys { pool == null || it in pool }
+                                val missing = labels.size - active.size
+                                val repeated = labelText.lineSequence().count { it.isNotBlank() } > labels.size
+                                Text(active.entries.take(3).joinToString("    ") { (n, name) -> "$n → $name" },
+                                    color = MaterialTheme.colorScheme.primary)
+                                if (missing > 0) Text("$missing 个号码不参与本次抽签", style = MaterialTheme.typography.bodySmall)
+                                if (repeated) Text("同一号码只保留最后一行", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                         DrawConfiguration(
                             config = config,
                             validation = validation,

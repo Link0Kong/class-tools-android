@@ -108,10 +108,10 @@ internal fun DrawConfiguration(
 
             val poolSize = (validation as? DrawValidation.Valid)?.numbers?.size
             if (poolSize != null) {
-                Text("可抽 $poolSize 个序号", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                Text("共 $poolSize 个号码参与", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             } else if (error != null) {
                 val text = when (error.code) {
-                    DrawErrorCode.RANGE_INVALID -> if (config.start == 0 || config.end == 0) "请填写起始和结束序号" else error.message
+                    DrawErrorCode.RANGE_INVALID -> if (config.start == 0 || config.end == 0) "请填写开始号码和结束号码" else error.message
                     DrawErrorCode.ROSTER_REQUIRED -> if (rosterLoading) "正在读取班级名单…" else "请在更多设置中选择参与名单"
                     else -> error.message
                 }
@@ -132,12 +132,12 @@ internal fun DrawConfiguration(
                     CtToolField(
                         value = config.excludedText,
                         onValueChange = { onConfigChange(config.copy(excludedText = it)) },
-                        label = "排除序号",
+                        label = "排除号码（选填）",
                         placeholder = "如 3,7,10-12",
                         singleLine = false,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    DrawToggle("允许重复", config.allowDuplicates) {
+                    DrawToggle("同一号码可多次抽中", config.allowDuplicates) {
                         onConfigChange(config.copy(allowDuplicates = it))
                     }
                     DrawToggle("剔除后自动补抽", autoRedraw, onAutoRedrawChange)
@@ -148,7 +148,7 @@ internal fun DrawConfiguration(
                             config.poolSource == DrawPoolSource.ROSTER && rosterCount > 0 -> "已选 $rosterCount 人，在号码范围内抽取"
                             rosterLoading -> "正在读取班级名单…"
                             rosterCount == 0 -> "班级名单暂不可用"
-                            else -> "当前抽取号码，可选择班级名单"
+                            else -> "不选名单时，按号码范围抽"
                         },
                         color = scheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium,

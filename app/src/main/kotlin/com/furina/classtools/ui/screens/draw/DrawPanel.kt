@@ -25,7 +25,7 @@ internal fun drawLabels(text: String): Map<Int, String> {
     var next = 1
     val map = linkedMapOf<Int, String>()
     for (s in text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }) {
-        val match = Regex("""^(\d{1,5})(?:\s+|[.:：、=\-]\s*)(.+)$""").matchEntire(s)
+        val match = Regex("""^(\d{1,5})(?:\s+|[.,，:：、=\-]\s*)(.+)$""").matchEntire(s)
         val n = match?.groupValues?.get(1)?.toInt() ?: next
         val name = (match?.groupValues?.get(2) ?: s).trim()
         require(name.codePointCount(0, name.length) in 1..40 && n <= 99999)
