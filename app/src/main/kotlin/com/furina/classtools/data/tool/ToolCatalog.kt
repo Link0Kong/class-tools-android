@@ -224,14 +224,14 @@ object ToolCatalog {
         AppTool(
             id = "jw",
             name = "教务",
-            subtitle = "卡片速览 · 自动登录",
+            subtitle = "成绩、课表与空教室",
             icon = Icons.Rounded.School,
             accentFamily = "blue",
             category = ToolCategory.STUDY,
             features = listOf(
-                "成绩 · 考试 · 选课 · 公告速览",
-                "8 个官方工具入口，App 内打开",
-                "自动登录；数据只在本机内存展示",
+                "一键查全或按栏目查询本人记录",
+                "按日期、节次查询校方确认的空教室",
+                "认证与业务办理使用校方页面",
             ),
         ),
     )

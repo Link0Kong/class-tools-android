@@ -56,6 +56,8 @@ object JwCardCatalog {
         JwOfficialTool("social-exam", "社会考试报名", "/jsxsd/xsdjks/xsdjks_list"),
     )
 
+    val businessTools = officialTools.filter { it.id in setOf("enroll-center", "delayed-exam", "social-exam") }
+
     /** 数据卡顺序（两列布局：成绩/考试 一行，选课/公告 一行）。 */
     val dataCards: List<JwDataCardKind> = JwDataCardKind.entries.toList()
 

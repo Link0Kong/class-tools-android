@@ -55,7 +55,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.furina.classtools.BuildConfig
-import com.furina.classtools.data.jw.JwCardsRepository
 import com.furina.classtools.data.jw.JwCredentialStore
 import com.furina.classtools.features.jw.JwLoginLogic
 import com.furina.classtools.features.jw.JwNetworkDetector
@@ -66,7 +65,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
-/** 页面模式：登录（WebView 自动/手动）→ 卡片页；点卡片进入全屏 WebView 浏览官方页面。 */
+/** 页面模式：登录（WebView 自动/手动）→ 办理页；选择业务后进入校方办理流程。 */
 private enum class JwMode {
     LOGIN,
     CARDS,
@@ -100,23 +99,8 @@ private val JW_LAYOUT_SELFTEST_URL: String by lazy {
 }
 
 /**
- * 教务工具页 v3（规格 `_audit/jw_entry_20261113/JW_CARDS_V1_SPEC.md`，2026-11-14 用户新需求）。
- *
- * - 点「教务」卡 = 直接进入**卡片页**（与班级工具站卡片同风格）：
- *   4 张官方接口数据卡（成绩/考试/选课/公告）+ 8 张官方工具入口卡 + 「打开完整教务官网」；
- * - 登录沿用 v4.46.1：WebView 打开 `sso.jsp` → authserver 自动填充账号密码并提交（验证码/失败回退人工）；
- *   登录成功后从 `CookieManager` 取同域 cookie，由 [JwCardsRepository] 原生 GET 官方 JSON 接口；
- * - 点任意卡片 = App 内置 WebView 全屏打开官方页面，返回回卡片页（写操作只在官方页面内完成）；
- * - **校外 / 非校园网（2026-11-15 新增）**：进入时短超时探测 `210.34.74.77:80`；不可直连则自动打开
- *   学校 WebVPN 登录页 `https://webvpn.fjtcm.edu.cn:4433/login`，用本机 Keystore 保存的教务账号密码
- *   自动填充官方登录页（失败/二次验证/滑块验证码 → 回退人工）；登录成功后在门户页自动找「本科教务」
- *   资源进入 WebVPN 包装后的教务地址（找不到则提示用户手动点）；顶栏/横幅提供「直接打开教务 / 走 WebVPN」
- *   手动入口。WebVPN 模式下官方 JSON 卡片接口不可直连，卡片区提示打开官方页面查看；
- * - cookie/密码只在调用瞬间使用，不落盘、不打日志、不上传；卡片数据只内存展示；
- * - 会话失效（接口返回 HTML/登录页）→ 自动重登 1 次，仍失败显示「登录失效，请重试」。
- *
- * @param sid 当前班级身份学号（默认登录账号；与已存凭据绑定，变化时要求重输）
- * @param onBack 顶栏返回（卡片页 → 退出工具页；WebView 模式 → 回卡片页）
+ * 仅从原生教务页主动进入的校方认证和办理。学校要求的二次验证由本人完成。
+ * 直连登录后显示办理清单，校外通过 WebVPN 完成校方操作。
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -128,7 +112,6 @@ fun JwEntryScreen(
     val context = LocalContext.current
     val state = remember { JwScreenState() }
     val store = remember { JwCredentialStore(context) }
-    val repository = remember { JwCardsRepository() }
 
     val pageClient = remember {
         object : WebViewClient() {
@@ -153,7 +136,7 @@ fun JwEntryScreen(
                 val current = url.orEmpty().ifBlank { view.url.orEmpty() }
                 state.pageUrl = current
                 when (JwLoginLogic.pageKind(current)) {
-                    // 统一身份认证登录页：触发自动填充/提交（卡片页/官方页内会话过期也适用）。
+                    // 统一身份认证登录页：触发自动填充/提交（办理页/官方页内会话过期也适用）。
                     // 校外经 WebVPN 包装后的 authserver 登录页 host 变为 webvpn 域，但 DOM 相同，
                     // 同样走这条分支（JwLoginLogic.isAuthServerLoginUrl 已兼容）。
                     JwLoginLogic.PageKind.AUTH_LOGIN -> state.authPageSeq.value += 1
@@ -172,7 +155,6 @@ fun JwEntryScreen(
                     }
                     // 已通过 WebVPN 进入包装后的教务业务页：全屏展示官方页面。
                     JwLoginLogic.PageKind.WEBVPN_ENTERED -> {
-                        state.cookie = null
                         state.statusText.value = null
                         state.manualRequired.value = false
                         state.injectAttempts = 0
@@ -182,17 +164,11 @@ fun JwEntryScreen(
                     }
                     // 回到 210.34.74.77 = 已登录进入教务系统（校园网直连）。
                     JwLoginLogic.PageKind.JW_ENTERED -> {
-                        state.cookie = CookieManager.getInstance()
-                            .getCookie(JwCardCatalog.BASE_URL)
-                        state.userAgent = view.settings.userAgentString.orEmpty()
                         state.statusText.value = null
                         state.manualRequired.value = false
                         state.injectAttempts = 0
                         if (state.mode.value == JwMode.LOGIN) {
-                            // 登录完成：切到卡片页并拉取官方接口数据。
                             state.mode.value = JwMode.CARDS
-                            state.lastUpdated.value = null
-                            state.refreshSeq.value += 1
                         }
                     }
                     JwLoginLogic.PageKind.JW_ENTRY -> Unit
@@ -306,7 +282,7 @@ fun JwEntryScreen(
     }
 
     // 2026-11-15：模式切换（CARDS→LOGIN/WEB）后强制 WebView 重新测量。
-    // WebView 现在始终保留在组合树（卡片页 1dp 隐藏），切换时 Compose 可能复用旧测量结果，
+    // WebView 现在始终保留在组合树（办理页 1dp 隐藏），切换时 Compose 可能复用旧测量结果，
     // 这里 requestLayout 一次确保填满顶栏以下区域（修复「只显示顶部一小条」）。
     val modeForLayout = state.mode.value
     LaunchedEffect(modeForLayout) {
@@ -550,55 +526,6 @@ fun JwEntryScreen(
         }
     }
 
-    // 拉取 4 个官方接口数据（登录成功后 / 刷新 / 单卡重试）。
-    val refreshSeq = state.refreshSeq.value
-    LaunchedEffect(refreshSeq) {
-        if (refreshSeq <= 0) return@LaunchedEffect
-        // 校外 WebVPN 模式：官方 JSON 接口只认直连校园网，卡片数据不可用，提示打开官方页面。
-        if (state.route.value == JwWebVpn.Route.WEBVPN) {
-            state.cardsLoading.value = false
-            state.cardsError.value = JwLoginLogic.MSG_WEBVPN_CARDS_UNAVAILABLE
-            state.mode.value = JwMode.CARDS
-            return@LaunchedEffect
-        }
-        state.cardsLoading.value = true
-        state.cardsError.value = null
-        val cookie = CookieManager.getInstance().getCookie(JwCardCatalog.BASE_URL)
-            ?: state.cookie
-        if (cookie.isNullOrBlank()) {
-            // 登录动作已完成但拿不到同域 cookie：按会话失效处理（重登一次后仍失败则提示）。
-            state.cardsLoading.value = false
-            state.cardsError.value = JwCardTexts.MSG_LOGIN_EXPIRED
-            state.mode.value = JwMode.CARDS
-            return@LaunchedEffect
-        }
-        state.cookie = cookie
-        val userAgent = webView.settings.userAgentString.orEmpty()
-        state.userAgent = userAgent
-        val snapshot = repository.loadAll(cookie, userAgent)
-        state.cardsLoading.value = false
-        if (snapshot.sessionExpired) {
-            if (state.reloginAttempts < JwCardConfig.MAX_RELOGIN_ATTEMPTS) {
-                // 规格 §1：会话失效 → 自动重登 1 次（由 WebView 自动登录流程完成）。
-                state.reloginAttempts += 1
-                state.mode.value = JwMode.LOGIN
-                state.statusText.value = JwCardTexts.MSG_RELOGIN
-                state.manualRequired.value = false
-                state.injectAttempts = 0
-                state.loading.value = true
-                webView.loadUrl(JwLoginLogic.ENTRY_URL)
-            } else {
-                state.cardsError.value = JwCardTexts.MSG_LOGIN_EXPIRED
-                state.mode.value = JwMode.CARDS
-            }
-            return@LaunchedEffect
-        }
-        state.reloginAttempts = 0
-        state.cards.value = JwCardMapper.cards(snapshot)
-        state.lastUpdated.value = jwUpdatedTimeText()
-        state.mode.value = JwMode.CARDS
-    }
-
     fun submitPassword(rawPassword: String, saveToDevice: Boolean) {
         if (JwLoginLogic.validatePassword(rawPassword) != null) return
         if (saveToDevice && sid.isNotBlank()) {
@@ -611,7 +538,6 @@ fun JwEntryScreen(
         state.busyDetected.value = false
         state.promptVisible.value = false
         state.statusText.value = JwLoginLogic.MSG_AUTO_LOGIN
-        state.reloginAttempts = 0
         state.mode.value = JwMode.LOGIN
         // 登录页若已经加载完成（不再触发 onPageFinished），手动补一次注入触发。
         if (JwLoginLogic.isAuthServerLoginUrl(state.pageUrl)) state.authPageSeq.value += 1
@@ -693,13 +619,6 @@ fun JwEntryScreen(
         state.busyDetected.value = false
         state.statusText.value = null
         state.clearConfirmVisible.value = false
-        state.reloginAttempts = 0
-        state.cookie = null
-        state.userAgent = ""
-        state.cards.value = JwCardMapper.loadingCards()
-        state.cardsError.value = null
-        state.cardsLoading.value = false
-        state.lastUpdated.value = null
         state.mode.value = JwMode.LOGIN
         // 清登录同时重置 WebVPN 会话状态（Cookie 统一清除），入口按当前网络探测结果决定。
         state.webVpnLoggedIn = false
@@ -767,12 +686,6 @@ fun JwEntryScreen(
                     onBack
                 },
                 actions = {
-                    if (mode == JwMode.CARDS) {
-                        TextButton(
-                            onClick = { state.refreshSeq.value += 1 },
-                            enabled = !state.cardsLoading.value,
-                        ) { Text(JwCardTexts.BTN_REFRESH) }
-                    }
                     // 2026-11-16：CAS 繁忙/自动登录失败时的浏览器降级入口（LOGIN/WEB 模式可见）。
                     if (mode != JwMode.CARDS) {
                         TextButton(onClick = { openInSystemBrowser() }) {
@@ -835,7 +748,7 @@ fun JwEntryScreen(
                     .fillMaxWidth(),
             ) {
                 // 2026-11-15 修复「点官方卡片进入 WebView 只显示顶部一小条」：
-                // WebView 始终保留在组合树里（卡片页时隐藏为 1dp），避免从 CARDS→WEB 重新
+                // WebView 始终保留在组合树里（办理页时隐藏为 1dp），避免从 CARDS→WEB 重新
                 // Attach 时 AndroidView 测量到旧/0 高度；update 里显式 MATCH_PARENT 并 requestLayout。
                 AndroidView(
                     factory = { webView },
@@ -849,19 +762,18 @@ fun JwEntryScreen(
                     },
                 )
                 if (mode == JwMode.CARDS) {
-                    JwCardsSection(
-                        cards = state.cards.value,
-                        refreshing = state.cardsLoading.value,
-                        lastUpdated = state.lastUpdated.value,
-                        globalError = state.cardsError.value,
-                        onRefresh = { state.refreshSeq.value += 1 },
-                        onOpenDataCard = { card -> openOfficialPage(card.targetUrl, card.kind.title) },
-                        onOpenTool = { tool -> openOfficialPage(JwCardCatalog.url(tool.path), tool.title) },
-                        onOpenSite = {
-                            openOfficialPage(JwCardCatalog.SITE_URL, JwCardTexts.BTN_OPEN_SITE)
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("校方业务办理", style = MaterialTheme.typography.titleLarge)
+                        Text("请在校方系统确认并提交申请。查询记录请返回我的教务。")
+                        if (state.route.value == JwWebVpn.Route.WEBVPN) {
+                            TextButton(onClick = { openOfficialPage(JwWebVpn.HOME_URL, "校方业务办理") }) { Text("通过 WebVPN 办理") }
+                        } else {
+                            JwCardCatalog.businessTools.forEach { tool ->
+                                TextButton(onClick = { openOfficialPage(JwCardCatalog.url(tool.path), tool.title) }) { Text(tool.title) }
+                            }
+                        }
+                        TextButton(onClick = onBack) { Text("返回原生查询") }
+                    }
                 }
                 if (showWeb && state.loading.value) {
                     LinearProgressIndicator(
@@ -962,25 +874,9 @@ private class JwScreenState {
     /** 本次进入页面已尝试注入次数（防失败页面反复刷新导致死循环）。 */
     var injectAttempts: Int = 0
 
-    // ---- 模式 / 卡片数据 ----
+    // ---- 办理模式 ----
     val mode = mutableStateOf(JwMode.LOGIN)
     val webTitle = mutableStateOf<String?>(null)
-    val cards = mutableStateOf(JwCardMapper.loadingCards())
-    val cardsLoading = mutableStateOf(false)
-
-    /** 页级错误（登录失效/拿不到 cookie）；单卡错误在卡片内体现。 */
-    val cardsError = mutableStateOf<String?>(null)
-    val lastUpdated = mutableStateOf<String?>(null)
-
-    /** 每次 +1 触发一次官方接口拉取（登录成功/刷新/重试共用）。 */
-    val refreshSeq = mutableStateOf(0)
-
-    /** 本次进入页面已自动重登次数（规格 §1：最多 1 次）。 */
-    var reloginAttempts: Int = 0
-
-    /** 登录成功时缓存的同域 cookie / UA（下次拉取优先从 CookieManager 现取）。 */
-    var cookie: String? = null
-    var userAgent: String = ""
 }
 
 /** 一次性密码输入弹层：账号默认当前身份学号（掩码展示），可保存到本机或仅本次打开。 */

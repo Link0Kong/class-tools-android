@@ -33,4 +33,35 @@ class JwDashboardTest {
         assertEquals("乙", part.items.single().term)
         assertEquals("2027-01-12", report.agenda.single().`when`)
     }
+
+    @Test fun mergeProtectsOlderRecordsAndRebuildsSchedule() {
+        val time = "2026-12-12T01:00:00Z"
+        val exams = JwSection("exams", "考试", "ready", items = listOf(JwRecord("考试")),
+            events = (1..9).map { JwEvent("exams", "第$it", "2026-12-1$it 10:00", "") })
+        val grades = JwSection("grades", "成绩", "ready", items = listOf(JwRecord("合成课", fields = listOf(JwMetric("总评", "0")))))
+        val report = JwReport(1, time, listOf(exams, grades))
+        val full = requireNotNull(mergeJw(null, report, null))
+        val scope = JwScope(listOf("exams"))
+        val stale = requireNotNull(mergeJw(full, report.copy(sections = listOf(exams.copy(state = "expired", items = emptyList()))), scope))
+        assertEquals(true, stale.sections.first().stale)
+        assertEquals(time, stale.sections.first().readAt)
+        assertEquals(false, stale.sections.last().stale)
+        assertEquals("0", stale.sections.last().items.single().fields.single().value)
+        val partial = exams.copy(state = "partial", events = exams.events!!.drop(2))
+        val newer = requireNotNull(mergeJw(stale, report.copy(sections = listOf(partial)), scope))
+        assertEquals("第9", newer.agenda.last().title)
+        val cleared = requireNotNull(mergeJw(newer, report.copy(sections = listOf(exams.copy(state = "empty", items = emptyList()))), scope))
+        assertEquals(0, cleared.agenda.size)
+        assertEquals(0, cleared.sections.first().items.size)
+    }
+
+    @Test fun roomResultsNeverPersistAcrossRequests() {
+        val scope = JwScope(listOf("rooms"), "2026-12-12", 5, 6)
+        assertEquals(true, scope.valid())
+        assertEquals(false, scope.copy(last = 3).valid())
+        assertEquals(false, scope.copy(date = "2026-02-31").valid())
+        val rooms = JwReport(1, "2026-12-12T01:00:00Z", listOf(JwSection("rooms", "空教室", "ready", items = listOf(JwRecord("A101")))))
+        assertEquals(null, mergeJw(rooms, null, scope))
+        assertEquals(null, mergeJw(null, rooms, JwScope(listOf("grades"))))
+    }
 }

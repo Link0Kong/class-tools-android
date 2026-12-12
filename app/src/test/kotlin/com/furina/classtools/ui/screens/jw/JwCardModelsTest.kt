@@ -20,6 +20,10 @@ import org.junit.Test
  * 全部使用**合成夹具**，不含真实个人数据。
  */
 class JwCardModelsTest {
+    @Test fun onlyTransactionsRemainInSchoolWebView() {
+        assertEquals(listOf("enroll-center", "delayed-exam", "social-exam"), JwCardCatalog.businessTools.map { it.id })
+    }
+
 
     // ---- 静态目录 -----------------------------------------------------------
 

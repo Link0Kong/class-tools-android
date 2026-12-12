@@ -7,8 +7,15 @@ import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
-@Serializable data class JwRecord(val title: String, val detail: String = "", val term: String = "", val highlight: String = "", val weekday: Int = 0)
+@Serializable data class JwRecord(val title: String, val detail: String = "", val term: String = "", val highlight: String = "", val weekday: Int = 0,
+    val fields: List<JwMetric> = emptyList(), val weeks: List<Int> = emptyList())
 @Serializable data class JwBand(val label: String, val count: Int)
 @Serializable data class JwMetric(val label: String, val value: String)
 @Serializable data class JwPoint(val label: String, val value: Double)
@@ -19,19 +26,61 @@ import kotlinx.serialization.json.put
     val id: String, val title: String, val state: String, val note: String = "",
     val items: List<JwRecord>, val bars: List<JwBand> = emptyList(),
     val summary: String = "", val total: Int? = null, val views: List<JwView> = emptyList(),
+    val readAt: String = "", val events: List<JwEvent>? = null, val reason: String = "", val stale: Boolean = false,
 )
 @Serializable data class JwReport(val version: Int, val fetchedAt: String, val sections: List<JwSection>, val agenda: List<JwEvent> = emptyList())
+
+val jwSchoolZone: ZoneId = ZoneId.of("Asia/Shanghai")
+private val timeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", java.util.Locale.ROOT).withZone(jwSchoolZone)
+private fun schoolTime(stamp: String) = runCatching { timeFormat.format(Instant.parse(stamp)) }.getOrDefault("")
+private val fixed = linkedMapOf("grades" to "课程成绩", "exams" to "考试安排", "timetable" to "个人课表",
+    "enroll" to "选课轮次", "notices" to "教务公告", "plan" to "培养方案", "delayed" to "缓考记录", "social" to "社会考试")
+
+fun jwChoices(report: JwReport?) = fixed.toList() + report?.sections.orEmpty()
+    .filter { it.id !in fixed && it.id != "rooms" && it.id != "other" }.map { it.id to it.title } + ("other" to "学校开放的其他栏目")
+
+data class JwScope(val ids: List<String>, val date: String = "", val first: Int = 1, val last: Int = 2) {
+    fun valid() = if ("rooms" !in ids) ids.isNotEmpty() else ids.size == 1 && first in 1..24 && last in first..24 &&
+        runCatching { LocalDate.parse(date).year in 2000..2100 }.getOrDefault(false)
+    fun includes(id: String) = id in ids || ("other" in ids && id !in fixed && id != "rooms")
+}
+
+fun mergeJw(old: JwReport?, fresh: JwReport?, scope: JwScope?): JwReport? {
+    val parts = linkedMapOf<String, JwSection>()
+    for (item in old?.sections.orEmpty()) {
+        val target = scope == null || scope.includes(item.id)
+        if (item.id == "rooms" || (target && item.id == "other")) continue
+        parts[item.id] = if (target && item.readAt.isNotBlank()) item.copy(stale = true) else item
+    }
+    val stamp = fresh?.fetchedAt ?: Instant.now().toString()
+    for (item in fresh?.sections.orEmpty()) {
+        if (scope?.includes(item.id) == false || (item.id == "rooms" && scope == null)) continue
+        val valid = item.state == "empty" || ((item.state == "ready" || item.state == "partial") && item.items.isNotEmpty())
+        if (!valid && !parts[item.id]?.readAt.isNullOrEmpty() && item.reason != "not_offered") continue
+        val events = item.events ?: fresh?.agenda.orEmpty().filter { it.sectionId == item.id }
+        parts[item.id] = item.copy(readAt = if (valid) item.readAt.ifEmpty { stamp } else "",
+            events = if (valid && item.state != "empty") events else emptyList(), stale = false)
+    }
+    if (parts.isEmpty()) return null
+    val time = schoolTime(stamp)
+    val agenda = parts.values.flatMap { part -> part.events.orEmpty().filter {
+        it.sectionId == part.id && it.`when` >= time.take(it.`when`.length)
+    }.map { if (part.stale) it.copy(detail = "未更新 · " + it.detail) else it } }
+        .sortedWith(compareBy({ it.`when` }, { it.title })).take(8)
+    return JwReport(1, stamp, parts.values.toList(), agenda)
+}
 
 fun JwSection.statusText(): String {
     val status = when (state) {
         "ready" -> "已读完"
         "empty" -> "暂无记录"
         "partial" -> "部分已读"
-        "official" -> "需校方查看"
+        "official" -> "暂时无法识别"
         "expired" -> "登录已失效"
         else -> "暂不可用"
     }
-    return if (items.isEmpty()) status else "$status · ${items.size} 条"
+    return listOfNotNull(if (stale) "刷新失败，保留上次结果" else status,
+        items.size.takeIf { it > 0 }?.let { "$it 条" }, schoolTime(readAt).drop(5).ifBlank { null }).joinToString(" · ")
 }
 
 fun JwSection.chartsFor(term: String): List<JwChart> {
@@ -46,6 +95,8 @@ fun JwSection.chartsFor(term: String): List<JwChart> {
 )
 
 internal fun queryMessage(reason: String?): String = when (reason) {
+    "scope" -> "请选择栏目或检查日期和节次"
+    "worker" -> "按需查询服务暂不可用，请稍后重试"
     "auth" -> "请重新验证班级身份"
     "pwd", "login" -> "学校登录失败，请检查教务密码"
     "verification" -> "学校要求人工验证，请到学校系统完成验证"
@@ -57,14 +108,25 @@ internal fun queryMessage(reason: String?): String = when (reason) {
 }
 
 class JwDashboardRepository(private val api: ApiClient) {
-    private suspend fun call(name: String, key: String, value: String): JwReply? {
-        val response = api.post("rpc/" + name, buildJsonObject { put(key, value) }.toString())
+    private suspend fun call(name: String, key: String, value: String, scope: JwScope? = null): JwReply? {
+        val response = api.post("rpc/" + name, buildJsonObject {
+            put(key, value)
+            if (scope != null) {
+                put("p_sections", JsonArray(scope.ids.map { JsonPrimitive(it) }))
+                if ("rooms" in scope.ids) {
+                    put("p_day", scope.date)
+                    put("p_first", scope.first)
+                    put("p_last", scope.last)
+                }
+            }
+        }.toString())
         if (response !is ApiResult.Success) return null
         return runCatching { NetJson.decodeFromString<JwReply>(response.value) }.getOrNull()
     }
 
-    suspend fun query(password: String, progress: (String) -> Unit): JwReport? {
-        val start = call("jw_query_start", "p_pwd", password)
+    suspend fun query(password: String, scope: JwScope? = null, progress: (String) -> Unit): JwReport? {
+        if (scope?.valid() == false) { progress(queryMessage("scope")); return null }
+        val start = call(if (scope == null) "jw_query_start" else "jw_query_start_selected", "p_pwd", password, scope)
         if (start?.ok != true || start.job_id.isEmpty()) {
             progress(queryMessage(start?.reason))
             return null
