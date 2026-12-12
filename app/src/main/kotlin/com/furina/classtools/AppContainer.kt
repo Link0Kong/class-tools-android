@@ -179,6 +179,11 @@ class AppContainer(context: Context) {
     val currentSession: Session?
         get() = activeSession
 
+    /** The archive must never submit an in-flight operation under another session. */
+    @Synchronized
+    internal fun archiveApi(session: Session): ApiClient =
+        apiClient.forIdentity(if (session == activeSession) identity else ApiIdentity(null, -1))
+
     internal fun isSessionPrepared(session: Session): Boolean =
         preparedSession == session && activeSession == session
 

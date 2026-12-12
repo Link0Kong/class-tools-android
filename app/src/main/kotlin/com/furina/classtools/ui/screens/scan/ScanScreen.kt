@@ -556,7 +556,7 @@ private fun ScannerOverlay(
 }
 
 @Composable
-private fun CameraPreview(
+internal fun CameraPreview(
     modifier: Modifier,
     onDecoded: (String) -> Unit,
     onCamera: (Camera?) -> Unit,

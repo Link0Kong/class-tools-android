@@ -965,6 +965,11 @@ fun MainNavHost(
                     localStore = container.pptLocalStore,
                 )
 
+                "chsi" -> androidx.compose.runtime.key(session.sid, session.token, session.issuedAt) {
+                    val archiveApi = androidx.compose.runtime.remember { container.archiveApi(session) }
+                    com.furina.classtools.ui.screens.chsi.ChsiScreen(archiveApi, ::back)
+                }
+
                 "jw" -> androidx.compose.runtime.key(session.sid, session.token) {
                     JwDashboardScreen(session.sid, remember(container.apiClient) { JwDashboardRepository(container.apiClient) },
                         onBack = ::back, onTimetable = { navController.navigate(Routes.tool("tt")) })

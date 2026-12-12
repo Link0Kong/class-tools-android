@@ -222,6 +222,15 @@ object ToolCatalog {
             ),
         ),
         AppTool(
+            id = "chsi",
+            name = "学信网",
+            subtitle = "个人档案 · 在线验证报告",
+            icon = Icons.Rounded.School,
+            accentFamily = "blue",
+            category = ToolCategory.STUDY,
+            features = listOf("本机导入学信报告", "学籍、学历与学位时间轴", "可选加密同步"),
+        ),
+        AppTool(
             id = "jw",
             name = "教务",
             subtitle = "成绩、课表与空教室",
