@@ -104,6 +104,10 @@ class AppLinkTest {
 
     @Test
     fun drawIdsAreNormalizedAndBounded() {
+        val link = "https://tool.furina.fun/l/draw/d1234abcd?rev="
+        assertEquals(AppLinkResult.Draw("d1234abcd", 0), AppLink.parse(link + "0"))
+        assertEquals(AppLinkResult.Draw("d1234abcd", 12), AppLink.parse(link + "12"))
+        assertEquals(AppLinkResult.Invalid("bad_id"), AppLink.parse(link + "-1"))
         assertEquals(AppLinkResult.Draw("d1234abcd"), AppLink.parse("https://tool.furina.fun/l/draw/D1234ABCD"))
         assertEquals(AppLinkResult.Draw("d1234abcd"), AppLink.parse("https://tool.furina.fun/l/draw/d1234abcd?from=qr&r=abc"))
         assertEquals(AppLinkResult.Invalid("bad_id"), AppLink.parse("https://tool.furina.fun/l/draw/d1"))

@@ -70,6 +70,7 @@ import kotlinx.coroutines.launch
 import com.furina.classtools.data.member.MemberCategoryBuilder
 import com.furina.classtools.data.member.RosterMemberSource
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun DrawScreen(
     onBack: () -> Unit,
@@ -90,6 +91,7 @@ fun DrawScreen(
     memberSource: RosterMemberSource? = null,
     /** 扫码核验：打开「扫一扫」（抽签存证 / 电脑扫码登录同一入口）。 */
     onScan: (() -> Unit)? = null,
+    container: com.furina.classtools.AppContainer? = null,
 ) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (skipRestore && initialResult != null) 1 else 0)
@@ -145,6 +147,20 @@ fun DrawScreen(
         runCatching { configStore.save(config) }.onSuccess { persistedConfig = configJson }
     }
 
+    var panel by remember { mutableStateOf<String?>(null) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var labelText by rememberSaveable { mutableStateOf("") }
+    var adjusting by rememberSaveable { mutableStateOf(false) }
+    var receipt by remember { mutableStateOf<com.furina.classtools.features.draw.DrawReceipt?>(null) }
+    val labels = remember(labelText) { runCatching { drawLabels(labelText) }.getOrNull() }
+    if (panel != null && container != null) {
+        DrawPanel(container, panel!!) { panel = null }
+        return
+    }
+    fun showResult(result: DrawResult, action: String, ack: com.furina.classtools.features.draw.DrawReceipt?) {
+        panel = panelOptions(action, result.config, result.proof?.title.orEmpty(), result.proof?.labels.orEmpty(),
+            emptyList(), result, ack?.takeIf { it.id == result.proof?.id })
+    }
     var exporting by remember { mutableStateOf(false) }
     fun applyTransition(transition: DrawTransition, round: com.furina.classtools.features.draw.DrawRoundProof? = null) {
         when (transition) {
@@ -155,7 +171,9 @@ fun DrawScreen(
                 workflow = transition.state.copy(result = next?.copy(proof = stamp))
                 if (next != null && stamp != null && stamp != previous?.proof && publishProof != null) {
                     val snapshot = next.copy(proof = stamp)
-                    publishProof(snapshot)
+                    receipt = null
+                    val pending = publishProof(snapshot)
+                    scope.launch { val ack = pending.await(); if (workflow.result?.proof == stamp) receipt = ack }
                 }
                 transition.state.result?.takeUnless { it.isEmpty }?.let { next ->
                     runCatching { lastResultStore?.save(DrawLastResult.from(next)) }
@@ -194,6 +212,14 @@ fun DrawScreen(
                     verticalArrangement = Arrangement.spacedBy(CtSpace.sm),
                 ) {
                     item(key = "result", contentType = "result") {
+                        if (result != null) {
+                            Text(result.proof?.title ?: "随机抽签", style = MaterialTheme.typography.headlineSmall)
+                            Text((if (receipt == null) "待确认" else "已存证") + " · 抽中 " + result.entries.size + " 个")
+                            androidx.compose.foundation.layout.Row {
+                                TextButton(onClick = { showResult(result,"result",receipt) }) { Text("搜索 · 复制 · 全屏") }
+                                TextButton(onClick = { adjusting = !adjusting }) { Text(if (adjusting) "完成调整" else "调整结果") }
+                            }
+                        }
                         DrawResultHeader(
                             exporting = exporting,
                             result = result,
@@ -203,7 +229,10 @@ fun DrawScreen(
                                     scope.launch {
                                         try {
                                             val receipt = kotlinx.coroutines.withTimeoutOrNull(6500) { publishProof?.invoke(result)?.await() }
-                                            if (workflow.result == result) onExport(DrawExportFactory.create(result, receipt = receipt))
+                                            if (workflow.result == result) {
+                                                if (container != null) showResult(result,"poster",receipt)
+                                                else onExport(DrawExportFactory.create(result, receipt = receipt))
+                                            }
                                         } finally { exporting = false }
                                     }
                                 }
@@ -215,12 +244,12 @@ fun DrawScreen(
                                     else applyTransition(DrawTransition.Next(workflow.copy(result = filled)))
                                 }
                             },
-                            onEdit = { scope.launch { listState.scrollToItem(1 + result?.entries.orEmpty().size) } },
+                            onEdit = { scope.launch { listState.scrollToItem(1 + (if (adjusting) result?.entries.orEmpty().size else 0)) } },
                             onClear = { confirmClear = true },
                         )
                     }
                     itemsIndexed(
-                        items = result?.entries.orEmpty(),
+                        items = if (adjusting) result?.entries.orEmpty() else emptyList(),
                         key = { index, _ -> "entry-$index" },
                         contentType = { _, _ -> "entry" },
                     ) { index, entry ->
@@ -232,7 +261,35 @@ fun DrawScreen(
                             }
                         }
                     }
+                    if (!adjusting && result != null) {
+                        item {
+                            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(CtSpace.sm)) {
+                                result.entries.forEach { entry ->
+                                    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer,
+                                        modifier = Modifier.padding(vertical = 4.dp)) {
+                                        Column(Modifier.padding(14.dp)) {
+                                            Text(entry.number.toString(), style = if (result.entries.size <= 6) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleLarge)
+                                            entry.name?.let { Text(it) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     item(key = "parameters", contentType = "parameters") {
+                        androidx.compose.material3.OutlinedTextField(value = title, onValueChange = {
+                            if (it.codePointCount(0,it.length) <= 40) title = it
+                        }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("抽签名称 · 默认随机抽签") })
+                        if (container != null) androidx.compose.foundation.layout.Row {
+                            TextButton(enabled = labels != null, onClick = {
+                                panel = panelOptions("plan",config,title,labels.orEmpty(),rosterSeats)
+                            }) { Text("定时抽签") }
+                            TextButton(onClick = { panel = "{}" }) { Text("预约管理") }
+                            TextButton(onClick = { panel = """{"action":"records"}""" }) { Text("抽签记录") }
+                        }
+                        if (showOptions) androidx.compose.material3.OutlinedTextField(value = labelText,
+                            onValueChange = { labelText = it },isError = labels == null,modifier = Modifier.fillMaxWidth(),
+                            label = { Text("名称映射 · 每行 序号 名称") })
                         DrawConfiguration(
                             config = config,
                             validation = validation,
@@ -278,7 +335,7 @@ fun DrawScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Button(
-                        enabled = validation is DrawValidation.Valid,
+                        enabled = validation is DrawValidation.Valid && labels != null,
                         modifier = Modifier.widthIn(max = 608.dp).fillMaxWidth(),
                         onClick = {
                             focus.clearFocus()
@@ -287,8 +344,8 @@ fun DrawScreen(
                             } else {
                                 { null }
                             }
-                            val stamp = com.furina.classtools.features.draw.DrawRoundProof.start(config.sort)
-                            val transition = DrawWorkflow.quickDraw(workflow, rosterSeats, nameOf, stamp.random())
+                            val stamp = com.furina.classtools.features.draw.DrawRoundProof.start(config.sort).copy(title = title.trim().ifEmpty { "随机抽签" }, labels = labels.orEmpty())
+                            val transition = DrawWorkflow.quickDraw(workflow, rosterSeats, { n -> stamp.labels[n] ?: nameOf(n) }, stamp.random())
                             applyTransition(transition, stamp)
                             if (transition is DrawTransition.Next) {
                                 showLog = false

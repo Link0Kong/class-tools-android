@@ -22,7 +22,7 @@ class DrawReceiptExportTest {
         val spec = DrawExportFactory.create(result, receipt = receipt).toCardSpec()
         val view = ShareSpecs.fromExportCard(spec, ShareKind.DRAW, "https://tool.furina.fun")
         assertEquals(spec, view.fullExport)
-        assertEquals("https://tool.furina.fun/#verify=dtest000123", view.link.url)
+        assertEquals("https://tool.furina.fun/l/draw/dtest000123?rev=0", view.link.url)
         val bitmap = ShareCardRenderer().render(view)
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)

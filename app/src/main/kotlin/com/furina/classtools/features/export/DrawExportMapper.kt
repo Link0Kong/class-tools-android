@@ -39,7 +39,7 @@ fun DrawExportPayload.toCardSpec(): ExportCardSpec {
         ) else listOf("存证状态" to "未获云端确认 · 仅本机结果"),
         blocks = mappedBlocks,
         foot = footer,
-        qr = receipt?.let { QrSpec(url = "https://tool.furina.fun/#verify=" + it.id) },
+        qr = receipt?.let { QrSpec(url = "https://tool.furina.fun/l/draw/${it.id}?rev=${it.revision}") },
         qrNote = listOf("扫码核验本轮抽签", "同班同学登录后可核对原始结果及调整记录"),
     )
 }

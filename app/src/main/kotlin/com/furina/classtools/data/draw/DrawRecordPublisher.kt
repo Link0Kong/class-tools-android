@@ -27,7 +27,11 @@ class DrawRecordPublisher(private val api: ApiClient) {
             put("p_algo", "draw-v1")
             put("p_pool", numbers(pool))
             put("p_result", numbers(original))
-            put("p_labels", JsonArray(emptyList()))
+            put("p_labels", buildJsonArray {
+                original.distinct().forEach { n -> proof.labels[n]?.let { name ->
+                    add(buildJsonObject { put("n", n); put("nm", name) })
+                } }
+            })
             put("p_params", buildJsonObject {
                 put("range", numbers(listOf(config.lowerBound, config.upperBound)))
                 put("count", config.count)
@@ -35,7 +39,8 @@ class DrawRecordPublisher(private val api: ApiClient) {
                 put("sort", proof.sort)
                 put("excl", numbers(DrawValidator.parseExcluded(config.excludedText).numbers.sorted()))
                 put("rosterN", if (config.poolSource == DrawPoolSource.ROSTER) pool.size else 0)
-                put("namesN", 0)
+                put("title", proof.title)
+                put("namesN", proof.labels.size)
             })
         }) ?: return null
         val record = reply["record"] as? JsonObject ?: return null
@@ -58,6 +63,6 @@ class DrawRecordPublisher(private val api: ApiClient) {
             }) == null) return null
         }
         DrawReceipt(proof.id, field("at").toLongOrNull() ?: return null, field("hash"),
-            field("seq_day").toIntOrNull() ?: return null, field("today_count").toIntOrNull() ?: return null)
+            field("seq_day").toIntOrNull() ?: return null, field("today_count").toIntOrNull() ?: return null, proof.events.size)
     }
 }

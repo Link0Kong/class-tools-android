@@ -115,6 +115,15 @@ fun ScanScreen(
     /** App Link `/l/draw/<recordId>`：直接读记录核验，不申请相机、不进扫码态。 */
     initialVerify: String? = null,
 ) {
+    var drawTarget by remember(initialVerify) { mutableStateOf(initialVerify) }
+    drawTarget?.let { target ->
+        val options = org.json.JSONObject().put("id", target.substringBefore('~'))
+            .put("rev", target.substringAfter('~', "").toIntOrNull())
+        com.furina.classtools.ui.screens.draw.DrawPanel(container, options.toString()) {
+            if (initialVerify != null) onBack() else drawTarget = null
+        }
+        return
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<ScanState>(ScanState.Scanning) }
@@ -146,15 +155,7 @@ fun ScanScreen(
         if (state !is ScanState.Scanning) return
         when (val payload = QrPayloadParser.parse(raw)) {
             is QrPayload.Login -> state = ScanState.LoginConfirm(payload)
-            is QrPayload.DrawVerify -> {
-                state = ScanState.Busy("正在读取存证…")
-                scope.launch {
-                    state = when (val result = container.drawProofRepository.verify(payload.recordId)) {
-                        is ApiResult.Success -> ScanState.VerifyReady(result.value)
-                        is ApiResult.Failure -> ScanState.Failed("核验失败", result.error.displayMessage)
-                    }
-                }
-            }
+            is QrPayload.DrawVerify -> drawTarget = payload.recordId + (payload.rev?.let { "~$it" } ?: "")
             is QrPayload.Unknown -> state = ScanState.Unknown(payload.text)
         }
     }
@@ -173,12 +174,6 @@ fun ScanScreen(
                 ScanState.Failed("登录确认失败", result.message.ifBlank { "请稍后重试" })
             }
         }
-    }
-
-    /* App Link 进入：直接用记录 id 走既有核验（同一套云端校验与本地复算）。 */
-    LaunchedEffect(initialVerify) {
-        val recordId = initialVerify?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
-        handleText(recordId)
     }
 
     Box(

@@ -17,7 +17,7 @@ import java.time.format.ResolverStyle
  *   与网页不同的结论（网页是 200 + 明确状态），这里保持与网页同一判定。
  */
 sealed interface AppLinkResult {
-    data class Draw(val recordId: String) : AppLinkResult
+    data class Draw(val recordId: String, val rev: Int? = null) : AppLinkResult
     data class Notice(val noticeId: String) : AppLinkResult
 
     /** 任务分享：载荷在片段里（不进入服务端日志），由任务页预览后确认导入。 */
@@ -101,7 +101,9 @@ object AppLink {
                 if (segments.size != 2) return AppLinkResult.Invalid("bad_path")
                 val id = decode(segments[1]) ?: return AppLinkResult.Invalid("bad_id")
                 if (id.length > MAX_ID || !DRAW_ID.matches(id)) return AppLinkResult.Invalid("bad_id")
-                AppLinkResult.Draw(id.lowercase())
+                val rev = query["rev"]
+                if (rev != null && !Regex("^(0|[1-9][0-9]{0,8})$").matches(rev)) return AppLinkResult.Invalid("bad_id")
+                AppLinkResult.Draw(id.lowercase(), rev?.toInt())
             }
 
             "notice" -> {

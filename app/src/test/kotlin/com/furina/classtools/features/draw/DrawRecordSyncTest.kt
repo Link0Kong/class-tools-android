@@ -40,6 +40,7 @@ class DrawRecordSyncTest {
         val publisher = DrawRecordPublisher(ApiClient("https://example.test/", "test", { "test" }, fake))
         val receipt = publisher.publish(changed)
         assertNotNull(receipt)
+        assertEquals(1, receipt?.revision)
         var displayed = changed
         for (sort in listOf(DrawSortMode.ASCENDING, DrawSortMode.DESCENDING, DrawSortMode.RANDOM)) {
             val state = DrawWorkflowState(DrawStep.RESULT, displayed.config, result = displayed)
@@ -58,7 +59,7 @@ class DrawRecordSyncTest {
         val legacyEvent = RoundEvent("sort", note = "asc")
         val historical = changed.copy(proof = changed.proof!!.copy(events = changed.proof.events + legacyEvent))
         events.add(buildJsonObject { put("kind", "sort"); put("note", "asc") })
-        assertEquals(receipt, publisher.publish(historical))
+        assertEquals(receipt?.copy(revision = 2), publisher.publish(historical))
         assertNull(publisher.publish(changed))
         assertEquals(2, events.size)
     }

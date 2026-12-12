@@ -14,7 +14,7 @@ sealed interface QrPayload {
     data class Login(val ticket: String, val harmony: Boolean) : QrPayload
 
     /** 抽签结果核验：recordId 交给云端 `rpc/draw_record_get`。 */
-    data class DrawVerify(val recordId: String) : QrPayload
+    data class DrawVerify(val recordId: String, val rev: Int? = null) : QrPayload
 
     /** 非本站二维码 / 无法识别：UI 提示重新扫描。 */
     data class Unknown(val text: String) : QrPayload
@@ -48,7 +48,11 @@ object QrPayloadParser {
         // 抽签存证核验（统一内容链接 `/l/draw/<id>`，2026-11-27 起的新二维码）
         LINK_DRAW_RE.find(text)?.let { match ->
             val id = urlDecode(match.groupValues[1]).lowercase()
-            if (RECORD_RE.matches(id)) return QrPayload.DrawVerify(id)
+            if (RECORD_RE.matches(id)) {
+                val link = com.furina.classtools.data.applink.AppLink.parse(text)
+                if (link is com.furina.classtools.data.applink.AppLinkResult.Draw) return QrPayload.DrawVerify(id, link.rev)
+                return QrPayload.Unknown(text)
+            }
         }
 
         // 抽签存证核验（旧码 `#verify=<id>`）

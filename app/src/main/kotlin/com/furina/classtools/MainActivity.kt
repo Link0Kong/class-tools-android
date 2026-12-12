@@ -124,7 +124,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             when (val link = AppLink.parse(intent.dataString)) {
-                is AppLinkResult.Draw -> return request(Routes.drawVerify(link.recordId))
+                is AppLinkResult.Draw -> return request(Routes.drawVerify(link.recordId + (link.rev?.let { "~$it" } ?: "")))
                 is AppLinkResult.Notice -> return request(Routes.tool("nt", focus = link.noticeId))
                 is AppLinkResult.Course -> {
                     val courseFocus = CourseFocus(link.date, link.start, link.end, link.name.orEmpty()).encode()

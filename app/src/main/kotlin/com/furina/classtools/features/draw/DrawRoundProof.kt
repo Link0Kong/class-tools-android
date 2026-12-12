@@ -8,7 +8,8 @@ import java.util.UUID
 data class RoundEvent(val kind: String, val n: Int? = null, val added: Int? = null, val note: String = "")
 
 @Serializable
-data class DrawRoundProof(val id: String, val seed: String, val sort: String, val events: List<RoundEvent> = emptyList()) {
+data class DrawRoundProof(val id: String, val seed: String, val sort: String, val events: List<RoundEvent> = emptyList(),
+    val title: String = "随机抽签", val labels: Map<Int,String> = emptyMap(), val at: Long = System.currentTimeMillis()) {
     companion object {
         fun start(sort: DrawSortMode): DrawRoundProof {
             val uuid = UUID.randomUUID().toString().replace("-", "")
@@ -33,4 +34,4 @@ data class DrawRoundProof(val id: String, val seed: String, val sort: String, va
     }
 }
 
-data class DrawReceipt(val id: String, val at: Long, val hash: String, val seqDay: Int, val todayCount: Int)
+data class DrawReceipt(val id: String, val at: Long, val hash: String, val seqDay: Int, val todayCount: Int, val revision: Int = 0)

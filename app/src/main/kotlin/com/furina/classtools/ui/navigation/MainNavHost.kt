@@ -597,6 +597,7 @@ fun MainNavHost(
                     }
                     androidx.compose.runtime.key(session.sid, session.debug) {
                         DrawScreen(
+                            container = container,
                             memberSource = memberSource,
                             publishProof = if (session.debug) null else { result -> container.submitDrawRecord(session, result) },
                             onBack = ::back,
