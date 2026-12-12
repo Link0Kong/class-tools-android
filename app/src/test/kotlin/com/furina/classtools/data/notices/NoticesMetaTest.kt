@@ -26,6 +26,13 @@ class NoticesMetaTest {
 
     // ------------------------------------------------------------ 夹具
 
+    @Test
+    fun structuredV2PreservesGroupIdentity() {
+        val raw = """[{"id":"auto_g","version":2,"payload":{"id":"g","title":"活动","items":[]}}]"""
+        val row = DefaultNoticesRepository.parseRows(com.furina.classtools.data.network.NetJson, raw)!!.single()
+        assertEquals("g", NoticeBodyParser.parseGroup(row.body)?.id)
+    }
+
     private fun escapeForJson(text: String): String =
         text.replace("\\", "\\\\").replace("\"", "\\\"")
 
@@ -119,6 +126,7 @@ class NoticesMetaTest {
         onTokenInvalid: () -> Unit = {},
         pageSize: Int = 2,
     ) = DefaultNoticesRepository(
+        preferV2 = false,
         api = testApiClient(transport, onTokenInvalid = onTokenInvalid),
         isAdmin = { false },
         clock = { 1_700_000_000_000L },
@@ -149,7 +157,7 @@ class NoticesMetaTest {
     fun adminEditsRetainPriorOverridesAndRequireServerConfirmation() = runTest {
         val fixture = Fixture(listOf(autoRow("auto_g", ts = 100L)))
         val transport = transportOf(fixture)
-        val repo = DefaultNoticesRepository(testApiClient(transport), isAdmin = { true }, clock = { 123L })
+        val repo = DefaultNoticesRepository(testApiClient(transport), preferV2 = false, isAdmin = { true }, clock = { 123L })
         val entry = (repo.load() as NoticesLoadResult.Success).data.auto.single()
         transport.responder = { ApiResponse(200, """[{"id":"auto_g"}]""") }
         val fields = kotlinx.serialization.json.buildJsonObject { put("title", kotlinx.serialization.json.JsonPrimitive("已更正")) }

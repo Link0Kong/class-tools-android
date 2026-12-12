@@ -56,6 +56,8 @@ object NoticeSignature {
  * - 去重：跨页合并后仍走 [NoticeDedupe]（不得回退）。
  */
 interface NoticesRepository {
+    suspend fun activity(body: String): String? = null
+
     /** @param force true = 跳过 TTL（TTL 10min），但仍走签名校验。 */
     suspend fun load(force: Boolean = false): NoticesLoadResult
 
@@ -104,6 +106,8 @@ class DefaultNoticesRepository(
     private val retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS,
     /** light meta（`rpc/class_notices_meta`）开关：false 时直接走旧分页链路（回滚/测试用）。 */
     private val metaEnabled: Boolean = true,
+    private val preferV2: Boolean = true,
+    private val registration: () -> String? = { null },
 ) : NoticesRepository {
 
     private val mutex = Mutex()
@@ -152,14 +156,23 @@ class DefaultNoticesRepository(
             }
             val previous = if (entry.row.editedAt == 0L) "or=(edited_at.is.null,edited_at.eq.0)" else "edited_at=eq.${entry.row.editedAt}"
             val path = "notices?id=eq.${encodeQueryValue(entry.rowId)}&$previous&select=id"
-            when (val response = api.patch(path, body.toString(), prefer = "return=representation")) {
+            var confirmed = now
+            val command = buildJsonObject {
+                put("p_id", entry.rowId)
+                put("patch", body)
+                put("expected", entry.row.editedAt)
+            }
+            when (val response = readV2("rpc/notice_v2_patch", command.toString())
+                ?: api.patch(path, body.toString(), prefer = "return=representation")) {
                 is ApiResult.Failure -> return@withLock NoticesLoadResult.Failure(networkMessage(response.error))
-                is ApiResult.Success -> if ((parseJsonOrNull(json, response.value) as? JsonArray).isNullOrEmpty()) {
-                    return@withLock NoticesLoadResult.Failure("通知已被更改或权限失效，请刷新后重试")
+                is ApiResult.Success -> {
+                    val row = (parseJsonOrNull(json, response.value) as? JsonArray)?.firstOrNull() as? JsonObject
+                        ?: return@withLock NoticesLoadResult.Failure("通知已被更改或权限失效，请刷新后重试")
+                    confirmed = row["edited_at"]?.toString()?.toLongOrNull() ?: now
                 }
             }
             val row = entry.row.copy(overrideJson = overrides?.toString() ?: entry.row.overrideJson,
-                hidden = hidden ?: entry.hidden, editedAt = now, editedBy = editor)
+                hidden = hidden ?: entry.hidden, editedAt = confirmed, editedBy = editor)
             autoAccum[existing] = entry.copy(row = row, group = NoticeOverride.apply(entry.group, overrides),
                 hidden = row.hidden, edited = true)
             hiddenCountAccum = autoAccum.count { it.hidden }
@@ -255,10 +268,28 @@ class DefaultNoticesRepository(
      * 401/403 **不回调 onTokenInvalid**（notifyTokenInvalid=false）：该接口只是列表优化，
      * 权限差异不能把用户会话清掉；真正的鉴权问题由后续旧链路请求按既有口径处理。
      */
+    override suspend fun activity(body: String): String? {
+        return (api.post("rpc/notice_v2", body) as? ApiResult.Success)?.value
+    }
+
+    private suspend fun readV2(path: String, body: String = "{}"): ApiResult<String>? {
+        if (!preferV2) return null
+        val device = registration()
+        val payload = if (path == "rpc/notice_v2_rows" && !device.isNullOrEmpty()) {
+            buildJsonObject {
+                (parseJsonOrNull(json, body) as? JsonObject)?.forEach { (k, v) -> put(k, v) }
+                put("p_device", device)
+            }.toString()
+        } else body
+        val result = api.post(path, payload)
+        val error = (result as? ApiResult.Failure)?.error
+        return if (error is ApiError.Http && error.status in setOf(404, 405)) null else result
+    }
+
     private suspend fun fetchMeta(): MetaResult {
         val result = try {
             withTimeout(requestTimeoutMs) {
-                api.post(
+                readV2("rpc/notice_v2_rows") ?: api.post(
                     path = META_PATH,
                     body = "{}",
                     authenticated = true,
@@ -514,7 +545,16 @@ class DefaultNoticesRepository(
         var attempt = 0
         while (true) {
             val result = try {
-                withTimeout(requestTimeoutMs) { api.get(path) }
+                withTimeout(requestTimeoutMs) {
+                    val current = when {
+                        path == LITE_PATH -> readV2("rpc/notice_v2_signature")
+                        path.startsWith("notices?select=*&id=eq.") -> readV2("rpc/notice_v2_rows", buildJsonObject {
+                            put("p_id", java.net.URLDecoder.decode(path.substringAfter("id=eq."), "UTF-8"))
+                        }.toString())
+                        else -> null
+                    }
+                    current ?: api.get(path)
+                }
             } catch (timeout: TimeoutCancellationException) {
                 ApiResult.Failure(ApiError.Network(cause = timeout, message = TIMEOUT_MESSAGE))
             }
@@ -590,7 +630,8 @@ class DefaultNoticesRepository(
                 } catch (_: Throwable) {
                     continue
                 }
-                if (decoded.id.isNotBlank()) rows.add(decoded)
+                if (decoded.id.isBlank()) continue
+                rows.add(decoded)
             }
             return rows
         }
@@ -607,7 +648,10 @@ class DefaultNoticesRepository(
                 } catch (_: Throwable) {
                     continue
                 }
-                if (decoded.id.isNotBlank()) rows.add(decoded)
+                if (decoded.id.isBlank()) continue
+                val payload = obj["payload"] as? JsonObject
+                rows.add(if (obj["version"]?.toString() == "2" && payload != null)
+                    decoded.copy(body = NOTICE_BODY_PREFIX + payload.toString()) else decoded)
             }
             return rows
         }

@@ -34,7 +34,8 @@ class VivoPushManager(
     private var initialized = false
     private var deviceRegId: String? = null
     private var bindingOwner: Session? = null
-    private var confirmed: VivoBinding? = null
+    @Volatile private var confirmed: VivoBinding? = null
+    internal fun noticeRegistration(sid: String) = confirmed?.takeIf { it.sid == sid }?.regId
     @Volatile var isDeviceSupported = false
         private set
 

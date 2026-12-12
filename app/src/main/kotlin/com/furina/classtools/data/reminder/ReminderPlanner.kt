@@ -268,7 +268,7 @@ object ReminderPlanner {
             val group = entry.group
             if (group.recurrence != null) return@mapNotNull null
             val eventAt = NoticeStatusMachine.eventAtOf(group, zone)?.takeIf { it > nowMillis }
-            val deadline = NoticeStatusMachine.deadlineOf(group, zone)?.takeIf { it > nowMillis }
+            val deadline = NoticeStatusMachine.deadlineOf(group, zone)?.takeIf { it > nowMillis && entry.row.activityIds.isEmpty() }
             val (targetAt, type) = when {
                 eventAt != null -> eventAt to NoticeTargetType.EVENT
                 deadline != null -> deadline to NoticeTargetType.DEADLINE
@@ -320,11 +320,11 @@ object ReminderPlanner {
             )
         }
         notices.auto.forEach { entry ->
-            if (!entry.hidden) addNotice(entry.id, entry.group.senderName, entry.title)
+            if (!entry.hidden && !entry.row.serverPush) addNotice(entry.id, entry.group.senderName, entry.title)
         }
         if (snapshot.manualNoticeIds != null) {
             notices.manual.forEach { notice ->
-                if (!notice.row.hidden && !notice.row.archived) {
+                if (!notice.row.hidden && !notice.row.archived && !notice.row.serverPush) {
                     addNotice(notice.id, notice.row.author, notice.row.title)
                 }
             }
@@ -344,6 +344,7 @@ object ReminderPlanner {
         return notices?.auto.orEmpty().mapNotNull { entry ->
             val id = entry.id
             if (id.isBlank() || entry.hidden || id in handledIds) return@mapNotNull null
+            if (entry.row.activityIds.isNotEmpty()) return@mapNotNull null
             val start = NoticeStatusMachine.nextSignup(entry.group, nowMillis, zone)?.start ?: return@mapNotNull null
             if (start - nowMillis > PLANNING_HORIZON_MS) return@mapNotNull null
             val trigger = maxOf(nowMillis, start - SIGNUP_LEAD_MS)

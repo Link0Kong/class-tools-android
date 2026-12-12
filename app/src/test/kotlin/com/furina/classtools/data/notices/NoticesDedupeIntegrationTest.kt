@@ -72,6 +72,7 @@ class NoticesDedupeIntegrationTest {
             }
         }
         return DefaultNoticesRepository(
+            preferV2 = false,
             api = testApiClient(transport),
             isAdmin = { isAdmin },
             clock = { 1_700_000_000_000L },

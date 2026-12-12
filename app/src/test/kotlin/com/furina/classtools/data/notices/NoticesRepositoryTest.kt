@@ -47,6 +47,7 @@ class NoticesRepositoryTest {
         isAdmin: Boolean = false,
         clock: () -> Long = { 1_700_000_000_000L },
     ) = DefaultNoticesRepository(
+        preferV2 = false,
         api = testApiClient(transport),
         isAdmin = { isAdmin },
         clock = clock,

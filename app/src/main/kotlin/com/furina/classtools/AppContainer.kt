@@ -363,13 +363,16 @@ class AppContainer(context: Context) {
     @Synchronized
     internal fun backgroundNoticesFor(session: Session, api: ApiClient): DefaultNoticesRepository =
         backgroundNotices?.takeIf { it.first == session }?.second
-            ?: DefaultNoticesRepository(api).also { backgroundNotices = session to it }
+            ?: DefaultNoticesRepository(api, registration = {
+                oppoPushManager.noticeRegistration(session.sid) ?: vivoPushManager.noticeRegistration(session.sid)
+            }).also { backgroundNotices = session to it }
 
     val noticesRepository: NoticesRepository
         @Synchronized get() {
             val session = activeSession
             return noticeSession?.takeIf { it.first == session }?.second ?: DefaultNoticesRepository(
                 api = apiClient,
+                registration = { session?.sid?.let { oppoPushManager.noticeRegistration(it) ?: vivoPushManager.noticeRegistration(it) } },
                 isAdmin = { activeSession == session && session?.isAdmin == true },
             ).also { noticeSession = session to it }
         }
@@ -627,7 +630,7 @@ class AppContainer(context: Context) {
             scope = appScope,
             sessionProvider = { (sessionStore.state.first() as? SessionState.SignedIn)?.session },
             deviceLabel = { deviceLabel() },
-            appVersion = BuildConfig.VERSION_NAME,
+            appVersion = BuildConfig.VERSION_NAME + "+n2",
             debug = BuildConfig.DEBUG,
             ensureNotificationChannel = { PushChannels.ensureClassNoticeChannel(appContext) },
         )
@@ -655,7 +658,7 @@ class AppContainer(context: Context) {
             scope = appScope,
             sessionProvider = { activeSession },
             deviceLabel = { deviceLabel() },
-            appVersion = BuildConfig.VERSION_NAME,
+            appVersion = BuildConfig.VERSION_NAME + "+n2",
             ensureNotificationChannel = { PushChannels.ensureClassNoticeChannel(appContext) },
         )
     }

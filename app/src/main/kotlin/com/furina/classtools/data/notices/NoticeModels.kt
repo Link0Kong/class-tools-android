@@ -30,6 +30,8 @@ data class NoticeRow(
     val hidden: Boolean = false,
     @SerialName("edited_at") val editedAt: Long = 0L,
     @SerialName("edited_by") val editedBy: String = "",
+    val serverPush: Boolean = false,
+    val activityIds: List<String> = emptyList(),
 )
 
 /** 轻量签名行：`GET notices?select=id,ts,hidden,edited_at`（约 2KB，先比签名再拉整表）。 */

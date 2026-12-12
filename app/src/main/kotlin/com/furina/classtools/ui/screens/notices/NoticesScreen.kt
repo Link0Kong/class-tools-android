@@ -390,6 +390,17 @@ fun NoticesScreen(
 ) {
     val spec = rememberCtAdaptiveSpec()
     var managing by rememberSaveable(session?.sid) { mutableStateOf(false) }
+    var activityId by rememberSaveable(session?.sid) { mutableStateOf<String?>(null) }
+    LaunchedEffect(initialFocusNoticeId) {
+        if (initialFocusNoticeId?.matches(Regex("ntv2:[a-f0-9-]{36}")) == true) {
+            activityId = initialFocusNoticeId.removePrefix("ntv2:")
+            onFocusConsumed()
+        }
+    }
+    if (activityId != null && session != null && noticesRepository != null) {
+        ActivityScreen(session, noticesRepository, activityId!!) { activityId = null }
+        return
+    }
     if (managing && session?.isAdmin == true) {
         NoticeManagementScreen(session, onBack = { managing = false })
         return
@@ -728,6 +739,9 @@ fun NoticesScreen(
                     onOpenFilters = { showFilterSheet = true },
                 )
 
+                if (session != null && noticesRepository != null) {
+                    TextButton(onClick = { activityId = "home" }) { Text("活动办理与发布  ›") }
+                }
                 AnimatedVisibility(
                     visible = searchVisible,
                     enter = if (reduceMotion) {
@@ -945,6 +959,7 @@ fun NoticesScreen(
                 onAddToCalendar = onAddToCalendar,
                 onRemindNotice = onRemindNotice,
                 countdownOwner = session?.reminderOwner,
+                onActivity = { activityId = item.auto?.rowId ?: item.manual?.id ?: "home" },
                 onAddTask = addTaskFromNotice?.let { add -> { add(item) } },
                 onDismiss = { if (focusedKey == selectedKey) onCloseFocused?.invoke(); focusedKey = null; selectedKey = null },
                 onToggleDone = { toggleDone(item) },

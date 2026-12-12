@@ -35,7 +35,8 @@ private const val MANAGEMENT_URL = "$SITE/?mobileTool=ntadmin"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun NoticeManagementScreen(session: Session, onBack: () -> Unit) {
+internal fun NoticeManagementScreen(session: Session, target: String? = null, onBack: () -> Unit) {
+    val base = MANAGEMENT_URL
     var failed by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var attempt by remember { mutableIntStateOf(0) }
@@ -59,10 +60,10 @@ internal fun NoticeManagementScreen(session: Session, onBack: () -> Unit) {
                             webChromeClient = WebChromeClient()
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                                    request.isForMainFrame && request.url.toString().substringBefore('#') != MANAGEMENT_URL
+                                    request.isForMainFrame && request.url.toString().substringBefore('#') != base
 
                                 override fun onPageFinished(view: WebView, url: String) {
-                                    if (url.substringBefore('#') != MANAGEMENT_URL || failed) return
+                                    if (url.substringBefore('#') != base || failed) return
                                     view.evaluateJavascript(EmbeddedFeedbackScript, null)
                                     val identity = JSONObject().put("sid", session.sid).put("name", session.name)
                                         .put("role", session.role).put("badge", session.badge)
@@ -81,7 +82,7 @@ internal fun NoticeManagementScreen(session: Session, onBack: () -> Unit) {
                                     if (request.isForMainFrame) failed = true
                                 }
                             }
-                            loadUrl(MANAGEMENT_URL)
+                            loadUrl(base + if (target != null) "#ntv2=" + Uri.encode(target) else "")
                         }
                     },
                     onRelease = { it.stopLoading(); it.destroy() },

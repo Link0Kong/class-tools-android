@@ -95,6 +95,7 @@ internal fun NoticeDetailSheet(
     imageLoader: PptImageLoader?,
     onAddToCalendar: ((NoticeGroupDto) -> Unit)?,
     onRemindNotice: ((NoticeGroupDto) -> Unit)?,
+    onActivity: (() -> Unit)? = null,
     onAddTask: (() -> Unit)? = null,
     countdownOwner: String? = null,
     onDismiss: () -> Unit,
@@ -122,6 +123,7 @@ internal fun NoticeDetailSheet(
             imageLoader = imageLoader,
             onAddToCalendar = onAddToCalendar,
             onRemindNotice = onRemindNotice,
+            onActivity = onActivity,
             onAddTask = onAddTask,
             countdownOwner = countdownOwner,
             onDismiss = onDismiss,
@@ -149,6 +151,7 @@ internal fun NoticeDetailSheetContent(
     imageLoader: PptImageLoader? = null,
     onAddToCalendar: ((NoticeGroupDto) -> Unit)? = null,
     onRemindNotice: ((NoticeGroupDto) -> Unit)? = null,
+    onActivity: (() -> Unit)? = null,
     onAddTask: (() -> Unit)? = null,
     countdownOwner: String? = null,
     onDismiss: () -> Unit = {},
@@ -239,6 +242,7 @@ internal fun NoticeDetailSheetContent(
                 onShare = onShare,
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(CtSpace.sm)) {
+                if (onActivity != null) TextButton(onClick = onActivity) { Text("办理活动") }
                 if (onAddTask != null) TextButton(onClick = onAddTask) { Text("加入我的任务") }
                 if (onAdminAction != null) {
                     TextButton(onClick = { onAdminAction(NoticeAdminAction.EDIT) }) { Text("编辑通知") }

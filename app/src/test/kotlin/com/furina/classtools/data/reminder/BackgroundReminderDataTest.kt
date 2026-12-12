@@ -17,8 +17,8 @@ class BackgroundReminderDataTest {
             assertEquals("session-for-9999", req.headers["X-Class-Token"])
             paths += req.url
             when {
-                "notices?select=id,ts" in req.url -> ApiResponse(200, """[{"id":"manual1","ts":1,"hidden":false}]""")
-                "class_notices_meta" in req.url -> ApiResponse(200, """[{"id":"manual1","title":"测试通知","body":"已发布","ts":1}]""")
+                "rpc/notice_v2_signature" in req.url -> ApiResponse(200, """[{"id":"manual1","ts":1,"hidden":false}]""")
+                "rpc/notice_v2_rows" in req.url -> ApiResponse(200, """[{"id":"manual1","version":2,"title":"测试通知","body":"已发布","ts":1}]""")
                 "seat=eq.3260799999" in req.url -> ApiResponse(200, "[]")
                 else -> error("Unexpected feed")
             }

@@ -41,7 +41,8 @@ class OppoPushManager(
     val status: StateFlow<OppoPushStatus> = _status.asStateFlow()
     private val bindingLock = Mutex()
     private data class Binding(val owner: Session, val registrationId: String)
-    private var bound: Binding? = null
+    @Volatile private var bound: Binding? = null
+    internal fun noticeRegistration(sid: String) = bound?.takeIf { it.owner.sid == sid }?.registrationId
 
     /** 是否已配置密钥（未配置时设置页点击只提示，不触发注册）。 */
     val isConfigured: Boolean get() = config.isConfigured
