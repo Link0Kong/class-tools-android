@@ -135,7 +135,7 @@ class CloudSpaceApiTest {
         assertEquals("f3", deleted[0].fileId)
 
         assertEquals(
-            "/state?sessionId=s1&all=1&ppt=1&since=0",
+            "/state?sessionId=s1&all=1&ppt=1&confirm=1&since=0",
             transport.pathOf(0),
         )
     }
@@ -148,7 +148,7 @@ class CloudSpaceApiTest {
              "events":[],
              "cursor":42,
              "files":[
-               {"id":"f9","name":"清单也有.txt","size":10,"mime":"text/plain",
+               {"id":"f9","uploadId":"up9","name":"清单也有.txt","size":10,"mime":"text/plain",
                 "at":1762860009234,"downloadUrl":"http://x/drop/file/f9?s=x&exp=1&sig=y"},
                {"id":"f8","name":"已过期.bin","size":5,"mime":"","at":1762860000234,"expired":true}
              ],
@@ -165,9 +165,10 @@ class CloudSpaceApiTest {
         val files = state.files ?: error("files 未解析")
         assertEquals(1, files.size)
         assertEquals("f9", files[0].id)
+        assertEquals("up9", files[0].uploadId)
         assertEquals(1762860009234L, files[0].uploadedAt)
         assertEquals(3, state.expiredCount)
-        assertEquals("/state?sessionId=s1&all=1&ppt=1&since=42", transport.pathOf(0))
+        assertEquals("/state?sessionId=s1&all=1&ppt=1&confirm=1&since=42", transport.pathOf(0))
     }
 
     @Test
@@ -179,7 +180,7 @@ class CloudSpaceApiTest {
 
         api.state("s1", since = 9)
 
-        assertEquals("/state?sessionId=s1&all=1&ppt=1&since=9", transport.pathOf(0))
+        assertEquals("/state?sessionId=s1&all=1&ppt=1&confirm=1&since=9", transport.pathOf(0))
     }
 
     @Test

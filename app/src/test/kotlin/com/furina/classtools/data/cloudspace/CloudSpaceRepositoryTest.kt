@@ -142,7 +142,7 @@ class CloudSpaceRepositoryTest {
         assertEquals("s1", snapshot.session?.id)
         assertEquals(1, snapshot.count)
         assertEquals("讲义.pdf", snapshot.files[0].name)
-        assertEquals(listOf("/mine", "/open", "/state?sessionId=s1&all=1&ppt=1&since=0"), transport.paths())
+        assertEquals(listOf("/mine", "/open", "/state?sessionId=s1&all=1&ppt=1&confirm=1&since=0"), transport.paths())
     }
 
     @Test
@@ -185,7 +185,7 @@ class CloudSpaceRepositoryTest {
         assertTrue(result is CloudSpaceResult.Success)
         val snapshot = (result as CloudSpaceResult.Success).value
         assertEquals(listOf("keep"), snapshot.files.map { it.id })
-        assertEquals("/state?sessionId=s1&all=1&ppt=1&since=2", transport.paths().last())
+        assertEquals("/state?sessionId=s1&all=1&ppt=1&confirm=1&since=2", transport.paths().last())
     }
 
     @Test
@@ -500,7 +500,7 @@ class CloudSpaceRepositoryTest {
         val file = (result as CloudSpaceResult.Success).value
         assertTrue(file.downloadUrl.contains("sig=new"))
         // findFreshFile 内部强制全量刷新（since=0）
-        assertEquals("/state?sessionId=s1&all=1&ppt=1&since=0", transport.paths().last())
+        assertEquals("/state?sessionId=s1&all=1&ppt=1&confirm=1&since=0", transport.paths().last())
     }
 
     @Test

@@ -162,9 +162,25 @@ class TransferActivityTest {
         assertEquals("存储不足", store.find(owner, "file", refused.id)!!.label)
         execution.runFile(unknown, repo(false))
         val pending = store.find(owner, "file", unknown.id)!!
-        assertEquals(TransferStage.UNCONFIRMED, pending.stage)
-        assertTrue(pending.uri.isEmpty())
-        assertFalse(pending.active)
+        assertEquals(TransferStage.FINALIZING, pending.stage)
+        assertTrue(store.retryFile(owner, refused.id))
+        assertNotEquals(refused.generation, store.find(owner, "file", refused.id)!!.generation)
+        val receipt = FakeCloudSpaceTransport { req ->
+            when {
+                req.url.endsWith("/mine") -> CloudSpaceResponse(200, """{"ok":true,"session":{"id":"s"}}""")
+                req.url.contains("/state?") -> CloudSpaceResponse(200, """{"ok":true,"files":[
+                    {"id":"other","uploadId":"u2","name":"same.txt","size":7,"downloadUrl":"https://example.invalid/x"},
+                    {"id":"saved","uploadId":"u1","name":"same.txt","size":7,"downloadUrl":"https://example.invalid/y"}]}""")
+                else -> error("核对期间不应重新上传")
+            }
+        }
+        execution.runFile(pending, CloudSpaceRepository(testCloudSpaceApi(receipt)))
+        val confirmed = store.find(owner, "file", unknown.id)!!
+        assertEquals(TransferStage.UPLOADED, confirmed.stage)
+        assertEquals("saved", confirmed.remoteId)
+        assertTrue(confirmed.uri.isEmpty())
+        assertFalse(confirmed.active)
+        assertFalse(store.retryFile(owner, confirmed.id))
     }
 
     @Test fun queuedClassDeckSurvivesOfflineAndReadyResultOpensItsOwnObject() = runBlocking {

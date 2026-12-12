@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
@@ -73,6 +76,7 @@ import com.furina.classtools.data.transfer.TransferStage
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.furina.classtools.data.cloudspace.CloudSpaceDefaults
+import com.furina.classtools.data.cloudspace.CloudSpaceError
 import com.furina.classtools.data.cloudspace.DropAsset
 import com.furina.classtools.data.cloudspace.CloudSpaceDownloadEvent
 import com.furina.classtools.data.cloudspace.CloudSpaceDownloadTicket
@@ -142,9 +146,11 @@ fun CloudSpaceScreen(
     val transfers = container.transferActivities
     val records by transfers.tasks.collectAsStateWithLifecycle()
     val personal = records.filter { it.owner == owner && it.kind == "file" }
-    val uploads = personal.filter { it.id.startsWith("upload-") && it.stage in TransferActivities.uploadStages +
-        setOf(TransferStage.UNCONFIRMED, TransferStage.CANCELED, TransferStage.FAILED, TransferStage.UPLOADED) }
-        .sortedByDescending { it.createdAt }.map { task ->
+    val uploads = personal.filter {
+        it.id.startsWith("upload-") && it.remoteId.isBlank() &&
+            (it.uploadSession.isBlank() || snapshot.session == null || it.uploadSession == snapshot.session?.id) &&
+            (it.stage in TransferActivities.uploadStages || it.stage in setOf(TransferStage.UNCONFIRMED, TransferStage.FAILED))
+    }.sortedBy { it.createdAt }.map { task ->
             val state = when (task.stage) {
                 TransferStage.CREATING -> CloudSpaceUploadState.WAITING
                 TransferStage.UPLOADING, TransferStage.FINALIZING -> CloudSpaceUploadState.UPLOADING
@@ -166,6 +172,7 @@ fun CloudSpaceScreen(
     var downloadedFiles by remember { mutableStateOf<Map<String, CloudSpaceDownloadTicket>>(emptyMap()) }
     var conversionFiles by remember { mutableStateOf<Pair<String, List<DropAsset>>?>(null) }
     var deleteTarget by remember { mutableStateOf<CloudSpaceFile?>(null) }
+    var resend by remember(owner) { mutableStateOf<String?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
 
@@ -173,6 +180,7 @@ fun CloudSpaceScreen(
         when (result) {
             is CloudSpaceResult.Success -> {
                 snapshot = result.value
+                transfers.reconcileFiles(owner, snapshot)
                 errorMessage = null
             }
 
@@ -188,7 +196,15 @@ fun CloudSpaceScreen(
         } else {
             repository.refresh(force = force)
         }
-        applyResult(result)
+        if (result is CloudSpaceResult.Failure && (result.error as? CloudSpaceError.Http)?.status == 404 &&
+            snapshot.session != null) {
+            // 另一台设备已清空空间，不能继续使用旧下载地址。
+            repository.reset()
+            snapshot = CloudSpaceSnapshot()
+            conversionFiles = null
+            downloadedFiles = emptyMap()
+            applyResult(repository.ensureSpace())
+        } else applyResult(result)
     }
 
     // 可见轮询：进入页面立即拉一次，之后 5s 一轮；页面隐藏停止，回前台立即拉（与网页/小程序一致）。
@@ -226,6 +242,14 @@ fun CloudSpaceScreen(
             }
             if (accepted == 0) toast(context, "没有可上传的文件")
         }
+    }
+
+    fun retryUpload(id: String) {
+        val task = transfers.find(owner, "file", id) ?: return
+        if (task.remoteId.isNotBlank() || task.active) return
+        if (task.uri.isBlank() || task.error.contains("重新选择")) {
+            pickFiles.launch(arrayOf("*/*"))
+        } else transfers.retryFile(owner, id)
     }
 
     fun manualRefresh() {
@@ -437,6 +461,11 @@ fun CloudSpaceScreen(
         onConvert = ::openConversion,
         onDelete = { deleteTarget = it },
         onCancelUpload = ::cancelUpload,
+        onRetryUpload = { id ->
+            if (transfers.find(owner, "file", id)?.stage == TransferStage.UNCONFIRMED) resend = id
+            else retryUpload(id)
+        },
+        onDismissUpload = { transfers.removed(owner, "file", it) },
         onRetry = ::manualRefresh,
         modifier = modifier,
     )
@@ -460,11 +489,18 @@ fun CloudSpaceScreen(
         )
     }
 
+    resend?.let { id ->
+        CtLightAlertDialog(onDismissRequest = { resend = null },
+            title = { Text("重新上传？") },
+            text = { Text("上次上传可能已成功，继续操作可能产生重复文件。") },
+            confirmButton = { TextButton(onClick = { resend = null; retryUpload(id) }) { Text("重新上传") } },
+            dismissButton = { TextButton(onClick = { resend = null }) { Text("取消") } })
+    }
     if (showClearConfirm) {
         CtLightAlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("清空云空间？") },
-            text = { Text("将立即删除全部文件，且不可恢复。同账号其它设备也会同步清空。") },
+            title = { Text("清空全部云端文件？") },
+            text = { Text("同账号所有设备的中转文件和未完成上传将被删除，且不可恢复。") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -502,9 +538,20 @@ fun CloudSpaceContent(
     onOpenClassDecks: () -> Unit = {},
     onDelete: (CloudSpaceFile) -> Unit,
     onCancelUpload: (String) -> Unit,
+    onRetryUpload: (String) -> Unit = {},
+    onDismissUpload: (String) -> Unit = {},
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var manage by remember { mutableStateOf(false) }
+    if (manage) {
+        CtLightAlertDialog(onDismissRequest = { manage = false },
+            title = { Text("空间管理") },
+            text = { Text("共 ${snapshot.count} 个文件 · 已占用 ${snapshot.totalBytesText} · 保留 3 天") },
+            confirmButton = { TextButton(onClick = { manage = false; onClear() },
+                enabled = snapshot.count > 0 || uploads.isNotEmpty()) { Text("清空全部云端文件") } },
+            dismissButton = { TextButton(onClick = { manage = false }) { Text("关闭") } })
+    }
     val spec = rememberCtAdaptiveSpec()
     val statusText = when {
         loading -> "连接中…"
@@ -523,11 +570,16 @@ fun CloudSpaceContent(
                     .statusBarsPadding(),
             ) {
                 ctTopBarRaw(
-                    subtitle = "个人文件与班级课件",
+                    subtitle = "同账号互传 · 保留 3 天",
                     title = "文件传输",
                     onBack = onBack,
                     actions = {
                         TextButton(onClick = onOpenClassDecks) { Text("班级课件") }
+                        CtIconAction(
+                            icon = Icons.Rounded.MoreHoriz,
+                            contentDescription = "空间管理",
+                            onClick = { manage = true },
+                        )
                         CtIconAction(
                             icon = Icons.Rounded.Refresh,
                             contentDescription = "刷新云空间",
@@ -582,19 +634,10 @@ fun CloudSpaceContent(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "上传文件",
+                                        text = "发送文件",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                     )
-                                }
-                                TextButton(
-                                    onClick = onClear,
-                                    enabled = snapshot.count > 0,
-                                    modifier = Modifier
-                                        .heightIn(min = 52.dp)
-                                        .padding(horizontal = 6.dp),
-                                ) {
-                                    Text(text = "清空空间", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -608,17 +651,17 @@ fun CloudSpaceContent(
 
                     if (uploads.isNotEmpty()) {
                         item(key = "uploads") {
-                            UploadsCard(uploads = uploads, onCancelUpload = onCancelUpload)
+                            UploadsCard(uploads, onCancelUpload, onRetryUpload, onDismissUpload)
                         }
                     }
 
                     item(key = "files-header") {
                         CtToolSectionHeader(
-                            title = "文件",
+                            title = "最近文件",
                             subtitle = if (loading) {
                                 "正在连接云空间…"
                             } else if (snapshot.count > 0) {
-                                "共 ${snapshot.count} 个 · ${snapshot.totalBytesText}"
+                                "共 ${snapshot.count} 个"
                             } else {
                                 null
                             },
@@ -667,37 +710,6 @@ fun CloudSpaceContent(
                         }
                     }
 
-                    item(key = "storage-stats") {
-                        CtToolCard(title = "空间用量") {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                StatBlock(
-                                    value = snapshot.count.toString(),
-                                    label = "文件",
-                                    modifier = Modifier.weight(1f),
-                                )
-                                StatBlock(
-                                    value = snapshot.totalBytesText,
-                                    label = "已占用",
-                                    modifier = Modifier.weight(1f),
-                                )
-                                StatBlock(
-                                    value = "3 天",
-                                    label = "自动保留",
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                    item(key = "note") {
-                        CtToolCard(title = "说明") {
-                            Text(
-                                text = "文件自上传完成起保留 3 天（72 小时），到期自动删除；也可逐个删除或「清空空间」立即全部删除。" +
-                                    "单文件不限大小，自动按 8 MiB 分片上传；下载链接每次刷新重新签发，${CloudSpaceDefaults.DOWNLOAD_URL_TTL_MINUTES} 分钟内有效。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -757,32 +769,6 @@ private fun ErrorStateContent(
 }
 
 @Composable
-private fun StatBlock(
-    value: String,
-    label: String,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(CtRadius.cardCompact))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
 private fun ErrorBanner(
     message: String,
     onRetry: () -> Unit,
@@ -822,6 +808,8 @@ private fun ErrorBanner(
 private fun UploadsCard(
     uploads: List<CloudSpaceUploadTask>,
     onCancelUpload: (String) -> Unit,
+    onRetryUpload: (String) -> Unit = {},
+    onDismissUpload: (String) -> Unit = {},
 ) {
     CtToolCard(
         title = "上传进度",
@@ -833,7 +821,7 @@ private fun UploadsCard(
             )
         },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             uploads.forEach { task ->
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -866,6 +854,10 @@ private fun UploadsCard(
                         )
                         val active = task.state == CloudSpaceUploadState.WAITING ||
                             task.state == CloudSpaceUploadState.UPLOADING
+                        if (task.state == CloudSpaceUploadState.FAILED) {
+                            TextButton(onClick = { onRetryUpload(task.id) }) { Text("重试") }
+                            TextButton(onClick = { onDismissUpload(task.id) }) { Text("移除") }
+                        }
                         if (active && task.cancellable) {
                             TextButton(
                                 onClick = { onCancelUpload(task.id) },

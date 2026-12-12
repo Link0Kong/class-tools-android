@@ -14,6 +14,10 @@ import com.furina.classtools.data.ppt.*
 import com.furina.classtools.data.reminder.reminderOwner
 import com.furina.classtools.data.reminder.reminderSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+
+private val fileSlots = Semaphore(2)
 
 class TransferWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     private val activities get() = (applicationContext as ClassToolsApp).container.transferActivities
@@ -54,7 +58,10 @@ class TransferWorker(context: Context, params: WorkerParameters) : CoroutineWork
             tokenProvider = { session.token }, isCurrent = current))
         val execution = TransferExecution(applicationContext, activities)
         try {
-            if (kind == "file") execution.runFile(task, drop) else execution.runDeck(task, decks)
+            if (kind == "file" && task.stage in TransferActivities.uploadStages) {
+                fileSlots.withPermit { if (current()) execution.runFile(task, drop) }
+            } else if (kind == "file") execution.runFile(task, drop)
+            else execution.runDeck(task, decks)
         } catch (c: CancellationException) {
             throw c
         } catch (_: SecurityException) {
@@ -89,6 +96,18 @@ internal class TransferExecution(private val applicationContext: Context, privat
     }
 
     suspend fun runFile(task: TransferActivity, drop: CloudSpaceRepository) {
+        if (task.stage == TransferStage.FINALIZING) {
+            // A restarted worker must check for the committed file before touching the source.
+            val snapshot = (drop.existingFiles() as? CloudSpaceResult.Success)?.value
+            val match = snapshot?.files?.firstOrNull {
+                snapshot.session?.id == task.uploadSession && task.uploadId.isNotBlank() && it.uploadId == task.uploadId
+            }
+            if (match != null) activities.update(task) { it.copy(stage = TransferStage.UPLOADED,
+                remoteId = match.id, percent = null, error = "") }
+            else if (task.polls < 3) later(task, offline = true)
+            else activities.finish(task, "上传结果待确认，请查看最近文件", TransferStage.UNCONFIRMED)
+            return
+        }
         if (task.stage in TransferActivities.uploadStages) {
             val parsed = Uri.parse(task.uri)
             val source = CloudSpaceUriSource.open(applicationContext, parsed)
@@ -118,13 +137,11 @@ internal class TransferExecution(private val applicationContext: Context, privat
                     // finish may have committed before the response was lost. A new upload would duplicate the file.
                     val uncertain = state.stage == TransferStage.FINALIZING &&
                         (result.error.retryable || result.error is CloudSpaceError.Parse || (result.error as? CloudSpaceError.Http)?.status == 404)
-                    val transient = result.error.retryable
-                    if (!uncertain && transient) {
-                        later(task, offline = true)
+                    if (uncertain || (result.error.retryable && state.polls < 4)) {
+                        later(state, offline = true)
                         return
                     }
-                    activities.finish(task, if (uncertain) "上传结果待确认，请查看文件列表" else result.error.displayMessage,
-                        if (uncertain) TransferStage.UNCONFIRMED else TransferStage.FAILED)
+                    activities.finish(task, result.error.displayMessage)
                 }
             }
             return

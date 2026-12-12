@@ -97,7 +97,7 @@ class CloudSpaceApi(
      * 且「since 之后没有新事件」≠「没有文件」——文件列表必须以 files 为准。
      */
     suspend fun state(sessionId: String, since: Long = 0L): CloudSpaceResult<CloudSpaceState> {
-        val path = "/state?sessionId=${encode(sessionId)}&all=1&ppt=1&since=${since.coerceAtLeast(0L)}"
+        val path = "/state?sessionId=${encode(sessionId)}&all=1&ppt=1&confirm=1&since=${since.coerceAtLeast(0L)}"
         return when (val result = callGet(path)) {
             is CloudSpaceResult.Failure -> result
             is CloudSpaceResult.Success -> {
@@ -366,6 +366,7 @@ class CloudSpaceApi(
             expired = expired,
             uploadedAt = uploadedAt,
             conversion = parseConversion(obj["conversion"] as? JsonObject),
+            uploadId = obj["uploadId"].asStringOrNull().orEmpty(),
         )
     }
 

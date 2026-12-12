@@ -8,6 +8,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.furina.classtools.data.cloudspace.CloudSpaceSnapshot
 import com.furina.classtools.data.cloudspace.CloudSpaceFile
 import com.furina.classtools.data.notify.LiveUpdateNotifier
 import com.furina.classtools.data.ppt.PptDeck
@@ -72,6 +73,30 @@ class TransferActivities(private val context: Context) {
     }
 
     @Synchronized
+    fun retryFile(owner: String, id: String): Boolean {
+        val job = find(owner, "file", id) ?: return false
+        if (job.active || job.remoteId.isNotBlank() || job.uri.isBlank() ||
+            job.stage !in setOf(TransferStage.FAILED, TransferStage.UNCONFIRMED)) return false
+        val fresh = job.copy(generation = UUID.randomUUID().toString(), createdAt = System.currentTimeMillis(),
+            stage = TransferStage.CREATING, hidden = false, error = "", polls = 0,
+            uploadId = "", uploadSession = "", nextChunk = 0, percent = null, sentBytes = 0)
+        persist(fresh)
+        schedule(fresh)
+        return true
+    }
+
+    @Synchronized
+    fun reconcileFiles(owner: String, snapshot: CloudSpaceSnapshot) {
+        val session = snapshot.session?.id ?: return
+        for (job in records.value) {
+            if (job.owner != owner || job.kind != "file" || job.stage != TransferStage.UNCONFIRMED ||
+                job.uploadSession != session || job.uploadId.isBlank() || job.remoteId.isNotBlank()) continue
+            val file = snapshot.files.firstOrNull { it.uploadId == job.uploadId } ?: continue
+            persist(job.copy(stage = TransferStage.UPLOADED, remoteId = file.id, uri = "", error = "", percent = null))
+        }
+    }
+
+    @Synchronized
     fun convert(owner: String, file: CloudSpaceFile) {
         if (owner.isBlank() || !file.canConvert) return
         val previous = find(owner, "file", file.id)
@@ -98,7 +123,9 @@ class TransferActivities(private val context: Context) {
         val current = find(task.owner, task.kind, task.id) ?: return null
         if (!current.active || current.generation != task.generation) return null
         val changed = change(current)
-        val next = if (changed.active && changed.stage in uploadStages) changed else changed.copy(uri = "")
+        val retryableUpload = changed.kind == "file" && changed.remoteId.isBlank() &&
+            changed.stage in setOf(TransferStage.FAILED, TransferStage.UNCONFIRMED)
+        val next = if (changed.stage in uploadStages || retryableUpload) changed else changed.copy(uri = "")
         if (current != next) persist(next)
         return next
     }

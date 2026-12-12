@@ -64,6 +64,7 @@ data class CloudSpaceFile(
     /** 上传完成时刻（文件 TTL 起算点；毫秒）。 */
     val uploadedAt: Long = 0L,
     val conversion: DropConversion? = null,
+    val uploadId: String = "",
 ) {
     val canConvert: Boolean get() = !expired && sizeBytes in 1..(64L * 1024 * 1024) &&
         name.substringAfterLast('.', "").lowercase() in setOf("ppt", "pptx")
