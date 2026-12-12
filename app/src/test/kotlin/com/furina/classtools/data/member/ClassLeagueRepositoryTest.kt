@@ -50,6 +50,8 @@ class ClassLeagueRepositoryTest {
         assertNull(DefaultClassLeagueRepository.parseLeague("""{"ok":false,"reason":"未登录"}"""))
         assertNull(DefaultClassLeagueRepository.parseLeague("not-json"))
         assertNull(DefaultClassLeagueRepository.parseLeague("""{"ok":true}"""))
+        assertNull(DefaultClassLeagueRepository.parseLeague("""{"ok":true,"seats":[{}]}"""))
+        assertNull(DefaultClassLeagueRepository.parseLeague("""{"ok":true,"count":2,"seats":[]}"""))
     }
 
     @Test
@@ -110,6 +112,18 @@ class ClassLeagueRepositoryTest {
         val transport = FakeTransport { ApiResponse(200, "not-json") }
         val failure = repo(transport).load(force = true) as ClassLeagueResult.Failure
         assertEquals("团员名单格式异常", failure.message)
+    }
+
+    @Test
+    fun `身份切换时丢弃在途团员名单`() = runTest {
+        var sid = "3260799999"
+        val transport = FakeTransport {
+            sid = "9999000001"
+            ApiResponse(200, leagueJson)
+        }
+        val repository = DefaultClassLeagueRepository(testApiClient(transport), currentSid = { sid })
+        assertTrue(repository.load() is ClassLeagueResult.Failure)
+        assertTrue(repository.cached().isEmpty())
     }
 
     @Test

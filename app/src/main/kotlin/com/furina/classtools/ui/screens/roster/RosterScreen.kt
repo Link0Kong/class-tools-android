@@ -99,7 +99,7 @@ fun RosterScreen(
     val members = membersState.members
 
     var leagueMembers by remember(session?.sid, initialLeagueMembers) { mutableStateOf(initialLeagueMembers) }
-    var leagueLoading by remember(session?.sid) { mutableStateOf(false) }
+    var leagueLoading by remember(session?.sid, skipLeagueLoad) { mutableStateOf(!skipLeagueLoad && session != null) }
     var leagueError by remember(session?.sid) { mutableStateOf<String?>(null) }
     var leagueReloadToken by remember(session?.sid) { mutableIntStateOf(0) }
 
@@ -115,13 +115,12 @@ fun RosterScreen(
         initialPage = categories.indexOf(initialCategory).coerceAtLeast(0),
         initialPageOffsetFraction = (previewCategoryOffset ?: 0f).coerceIn(-0.5f, 0.5f),
     ) { categories.size }
-    val category = categories.getOrNull(categoryPagerState.currentPage) ?: initialCategory
-
-    // 团员名单：滑到「团员」分类时懒加载（失败降级缓存并提示；无 sid）。
-    LaunchedEffect(session?.sid, category, leagueReloadToken, skipLeagueLoad) {
-        if (skipLeagueLoad || category != MemberCategory.LEAGUE) return@LaunchedEffect
+    // 三个分类的计数同时可见。进页即加载，翻页不取消在途请求，手动刷新同时更新两份名单。
+    LaunchedEffect(session?.sid, classLeagueRepository, leagueReloadToken, skipLeagueLoad) {
+        if (skipLeagueLoad || session == null) return@LaunchedEffect
         val repository = classLeagueRepository
         if (repository == null) {
+            leagueLoading = false
             leagueError = "团员名单未配置"
             return@LaunchedEffect
         }
@@ -155,6 +154,11 @@ fun RosterScreen(
         members.filter { it.seat in seats }
     }
     val committeeCount = remember(members) { members.count { it.isCommittee } }
+    val leagueCount = leagueCountText(
+        leagueDirectory.size,
+        leagueLoading || membersState.phase == RosterPhase.LOADING,
+        leagueError != null || membersState.phase == RosterPhase.ERROR,
+    )
 
     // 沉浸光感顶栏：名册列表滚动量驱动顶栏浮层渐显。
     val listStates = categories.map { androidx.compose.foundation.lazy.rememberLazyListState() }
@@ -201,7 +205,7 @@ fun RosterScreen(
 
                 RosterCategoryTabs(
                     pagerState = categoryPagerState,
-                    counts = listOf(committeeCount, leagueDirectory.size, members.size),
+                    counts = listOf(committeeCount.toString(), leagueCount, members.size.toString()),
                     reduceMotion = reduceMotion,
                 )
 
@@ -276,10 +280,17 @@ fun RosterScreen(
 // 分类 pill（班委 / 团员 / 全班）+ 跟手指示条（与 pager 双向联动）
 // -----------------------------------------------------------------------------
 
+internal fun leagueCountText(count: Int, loading: Boolean, failed: Boolean): String = when {
+    count > 0 -> count.toString()
+    failed -> "—"
+    loading -> "…"
+    else -> "0"
+}
+
 @Composable
 private fun RosterCategoryTabs(
     pagerState: PagerState,
-    counts: List<Int>,
+    counts: List<String>,
     reduceMotion: Boolean,
 ) {
     val scope = rememberCoroutineScope()
@@ -291,7 +302,7 @@ private fun RosterCategoryTabs(
     ) {
         CtPrimaryTabs(
             labels = categories.mapIndexed { index, option ->
-                "${option.label} ${counts.getOrElse(index) { 0 }}"
+                "${option.label} ${counts[index]}"
             },
             selectedIndex = pagerState.currentPage,
             onSelect = { index ->

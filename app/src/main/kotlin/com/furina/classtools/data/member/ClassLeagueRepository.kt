@@ -67,7 +67,7 @@ class DefaultClassLeagueRepository(
 
     override suspend fun load(force: Boolean): ClassLeagueResult {
         val sid = currentSid()?.trim().orEmpty()
-        if (sid.isNotEmpty() && sid != cacheSid) {
+        if (sid != cacheSid) {
             cacheSid = sid
             cache = emptyList()
             loadedOnce = false
@@ -77,7 +77,11 @@ class DefaultClassLeagueRepository(
         if (!force && loadedOnce && now - lastFetchAt < ttlMs) {
             return ClassLeagueResult.Success(cache, fromCache = true)
         }
-        return when (val result = api.post(LEAGUE_PATH, "{}")) {
+        val result = api.post(LEAGUE_PATH, "{}")
+        if (cacheSid != sid || currentSid()?.trim().orEmpty() != sid) {
+            return ClassLeagueResult.Failure("身份已切换，请刷新名单")
+        }
+        return when (result) {
             is ApiResult.Failure -> fallback(result.error.displayMessage)
             is ApiResult.Success -> {
                 val parsed = parseLeague(result.value, json)
@@ -103,7 +107,7 @@ class DefaultClassLeagueRepository(
     }
 
     private fun fallback(message: String): ClassLeagueResult =
-        if (loadedOnce) {
+        if (cache.isNotEmpty()) {
             ClassLeagueResult.Success(cache, fromCache = true, warning = message)
         } else {
             ClassLeagueResult.Failure(message)
@@ -132,6 +136,8 @@ class DefaultClassLeagueRepository(
                 if (seat !in SEAT_RANGE || name.isEmpty()) return@forEach
                 out.putIfAbsent(seat, LeagueMember(seat = seat, name = name))
             }
+            // 非空数据全部解析失败时保留上次有效名单，避免把错误缓存成 0 人。
+            if (out.isEmpty() && (seats.isNotEmpty() || (body["count"].asIntOrNull() ?: 0) != 0)) return null
             return out.values.sortedBy { it.seat }
         }
 

@@ -568,7 +568,7 @@ class AppContainer(context: Context) {
         currentSession = { activeSession },
         localCleaner = CallbackLocalCleaner(
             listOf(
-                CallbackLocalCleaner.Step("班级名单缓存") { classMembersRepository.clear() },
+                CallbackLocalCleaner.Step("班级名单缓存") { clearLocalCaches() },
                 CallbackLocalCleaner.Step("userdata 本机基线") {
                     userDataRepository.updateCurrent(UserdataV6.sectionsOf(UserdataV6.empty()))
                 },
@@ -813,7 +813,7 @@ class AppContainer(context: Context) {
         synchronized(this) { backgroundNotices = null }
         val unbind = updateActiveSession(null)
         sessionStore.clear()
-        classMembersRepository.clear()
+        clearLocalCaches()
         unbind?.join()
     }
 
@@ -825,6 +825,7 @@ class AppContainer(context: Context) {
     /** 清除本机可重建缓存（名单等）；不动云端数据。 */
     suspend fun clearLocalCaches() {
         classMembersRepository.clear()
+        classLeagueRepository.clear()
     }
 
     /** 2026-11-30 性能审计（android-05）：回前台核心数据刷新的最小间隔；避免每次 RESUMED（含权限弹窗/
