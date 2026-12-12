@@ -58,7 +58,7 @@ internal class KnowledgeReaderApi(
             else address(path)
         val req = Request.Builder().url(url).header("Cache-Control", "no-store")
         if (!runtime && !anonymous && token.isNotBlank()) req.header("X-Class-Token", token)
-        require(method in setOf("GET", "PUT", "POST"))
+        require(method in setOf("GET", "PUT", "POST", "DELETE"))
         req.method(method, if (method == "GET") null else body.toRequestBody(json))
         return suspendCancellableCoroutine { continuation ->
             val call = calls.newCall(req.build())
@@ -73,7 +73,8 @@ internal class KnowledgeReaderApi(
                         val result = runCatching {
                             response.use {
                                 val limit =
-                                    if (path.contains("/assets/")) 4L * 1024 * 1024
+                                    if (path.contains("/exports/")) 64L * 1024 * 1024
+                                    else if (path.contains("/assets/")) 4L * 1024 * 1024
                                     else 12L * 1024 * 1024
                                 val source = it.body.source()
                                 require(

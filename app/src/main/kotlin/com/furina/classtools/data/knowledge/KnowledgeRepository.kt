@@ -45,7 +45,7 @@ object KnowledgeLinks {
 }
 
 data class KnowledgeItem(val id: String, val title: String, val summary: String, val author: String, val category: String,
-    val cover: String = "", val version: Int = 0, val reason: String = "")
+    val cover: String = "", val version: Int = 0, val reason: String = "", val progress: Double = 0.0)
 data class KnowledgePage(val items: List<KnowledgeItem>, val total: Int, val nextCursor: String? = null)
 
 /** 知识服务返回的错误；保留状态码，让调用方识别旧版服务缺少的接口（404）并降级。 */
@@ -95,16 +95,24 @@ class KnowledgeRepository(private val transport: HttpTransport = OkHttpTransport
         }.build().toString()
     }
 
-    suspend fun list(query: String, view: String, offset: Int, token: String, cursor: String? = null): KnowledgePage {
+    suspend fun list(
+        query: String, view: String, offset: Int, token: String, cursor: String? = null,
+        category: String = "", collection: String = "", tag: String = "",
+    ): KnowledgePage {
         val search = KnowledgeLinks.ORIGIN.toHttpUrl().newBuilder().addQueryParameter("q", query)
-            .apply { if (cursor != null) addQueryParameter("cursor", cursor) }
+            .apply {
+                if (cursor != null) addQueryParameter("cursor", cursor)
+                if (category.isNotBlank()) addQueryParameter("category", category.trim())
+                if (collection.isNotBlank()) addQueryParameter("collection", collection.trim())
+                if (tag.isNotBlank()) addQueryParameter("tag", tag.trim())
+            }
             .addQueryParameter("view", view).addQueryParameter("offset", offset.toString()).addQueryParameter("limit", "30").build()
         val result = get((if (view == "for_you") "feed?" else "articles?") + search.encodedQuery, token)
         val items = result.getValue("items").jsonArray.map {
             val row = it.jsonObject
             fun field(name: String) = (row[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
             KnowledgeItem(field("id"), field("title"), field("summary"), field("author"), field("category"),
-                field("cover"), row["version"]?.jsonPrimitive?.intOrNull ?: 0, field("reason"))
+                field("cover"), row["version"]?.jsonPrimitive?.intOrNull ?: 0, field("reason"), row["progress"]?.jsonPrimitive?.doubleOrNull ?: 0.0)
         }
         return KnowledgePage(items, result["total"]?.jsonPrimitive?.intOrNull ?: items.size, result["nextCursor"]?.jsonPrimitive?.contentOrNull)
     }

@@ -29,6 +29,8 @@ import com.furina.classtools.data.session.Session
 import com.furina.classtools.ui.components.CtTopBar
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -151,6 +153,15 @@ internal fun NativeKnowledgeReader(
                                         )
                                 }
                             }
+                            "copy" -> context.getSystemService(android.content.ClipboardManager::class.java)
+                                ?.setPrimaryClip(android.content.ClipData.newPlainText("代码",e.getString("text")))
+                            "delay" -> delay(e.getString("text").toLong().coerceIn(100L,3000L))
+                            "file" -> {
+                                val r = api.read(e.getString("path"), anonymous=e.optBoolean("anonymous"))
+                                check(r.status == 200) { "文件不可用，请重新验证权限" }
+                                export = r.bytes
+                                picker.launch(e.getString("name"))
+                            }
                             "save",
                             "poster" -> {
                                 val source = e.getString("text")
@@ -204,6 +215,23 @@ internal fun NativeKnowledgeReader(
     }
     val state = rememberLazyListState()
     LaunchedEffect(page.optString("key")) { state.scrollToItem(0) }
+    LaunchedEffect(page.optString("jump")) {
+        val id = page.optString("jump")
+        val index = page.objects("cards").indexOfFirst { it.optString("anchor")==id }
+        if(id.isNotEmpty() && index>=0)state.scrollToItem(index)
+    }
+    LaunchedEffect(events,state) {
+        snapshotFlow {
+            val visible = state.layoutInfo.visibleItemsInfo
+            val cards = page.objects("cards")
+            val index = visible.firstOrNull()?.index ?: 0
+            val anchor = cards.getOrNull(index)?.optString("anchor").orEmpty()
+            anchor to (visible.isNotEmpty() && visible.last().index >= cards.size - 2)
+        }.distinctUntilChanged().collect { (anchor,more) ->
+            if(page.optString("key").startsWith("article/"))
+                events.trySend(event("viewport").put("key",anchor).put("more",more).put("values",JSONObject(values.toMap())))
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         CtTopBar(
             page.optString("title", "知识工坊"),
@@ -232,6 +260,7 @@ internal fun NativeKnowledgeReader(
                         c.optJSONArray("lines")?.strings()?.forEach {
                             Text(
                                 it,
+                                fontSize = (16 * page.optDouble("scale",1.0)).sp,
                                 fontFamily =
                                     if (c.optString("style") == "code") FontFamily.Monospace
                                     else null,

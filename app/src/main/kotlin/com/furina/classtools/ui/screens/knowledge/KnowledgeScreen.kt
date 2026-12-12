@@ -41,6 +41,13 @@ fun KnowledgeScreen(
         val repo = remember { repository ?: KnowledgeRepository() }
         var reader by rememberSaveable(initialLink) { mutableStateOf(initialLink?.let(KnowledgeLinks::fromShare)) }
         var query by rememberSaveable { mutableStateOf("") }
+        var filterOpen by rememberSaveable { mutableStateOf(false) }
+        var category by rememberSaveable { mutableStateOf("") }
+        var collection by rememberSaveable { mutableStateOf("") }
+        var tag by rememberSaveable { mutableStateOf("") }
+        var listGeneration by remember { mutableIntStateOf(0) }
+        var loaded by remember { mutableStateOf<List<Any>?>(null) }
+        var resume by remember { mutableStateOf<KnowledgeItem?>(null) }
         var view by rememberSaveable { mutableStateOf("for_you") }
         // null = 能力尚未确认。旧版知识服务没有 /feed，确认后回退到普通列表。
         var feedEnabled by remember { mutableStateOf<Boolean?>(null) }
@@ -58,10 +65,12 @@ fun KnowledgeScreen(
         val scope = rememberCoroutineScope()
         val token = session.token
 
+        val criteria = listOf(query, view, category, collection, tag, refresh)
         if (reader != null) {
-            NativeKnowledgeReader(session, reader!!) { reader = null; refresh++ }
+            NativeKnowledgeReader(session, reader!!) { reader = null }
         } else {
             LaunchedEffect(session.sid, session.token) {
+                if (feedEnabled != null) return@LaunchedEffect
                 feedEnabled = if (session.debug) false else try {
                     repo.profile(token).feedEnabled
                 } catch (e: CancellationException) {
@@ -71,22 +80,36 @@ fun KnowledgeScreen(
                     false
                 }
             }
-            LaunchedEffect(query, view, refresh, feedEnabled) {
+            LaunchedEffect(refresh, feedEnabled) {
+                if (!session.debug && feedEnabled != null) {
+                    try {
+                        resume = repo.list("", "history", 0, token).items.firstOrNull { it.progress > 0 && it.progress < 1 }
+                    } catch (e: CancellationException) { throw e } catch (_: Exception) { resume = null }
+                }
+            }
+            LaunchedEffect(criteria, feedEnabled) {
                 val feed = feedEnabled ?: return@LaunchedEffect
                 if (view == "for_you" && !feed) {
                     view = "latest"
                     return@LaunchedEffect
                 }
+                if (loaded == criteria && !loading) return@LaunchedEffect
+                listGeneration++
+                loadingMore = false
                 val keepRows = refreshing && rows.isNotEmpty()
-                if (!keepRows) rows = emptyList()
+                if (!keepRows) {
+                    rows = emptyList()
+                    listState.requestScrollToItem(0)
+                }
                 total = 0
                 error = ""
                 moreError = ""
                 loading = true
                 try {
                     check(!session.debug) { "请使用已验证的班级账号打开知识广场" }
-                    if (query.isNotBlank()) delay(300)
-                    val page = repo.list(query, view, 0, token)
+                    if (listOf(query, category, collection, tag).any { it.isNotBlank() }) delay(300)
+                    val page = repo.list(query, view, 0, token, null, category, collection, tag)
+                    loaded = criteria
                     rows = page.items
                     cursor = page.nextCursor
                     total = if (view == "for_you" && cursor == null) rows.size else page.total
@@ -111,9 +134,9 @@ fun KnowledgeScreen(
                     refreshing = false
                 }
             }
-            LaunchedEffect(query, view) { listState.scrollToItem(0) }
             fun loadMore() {
                 if (loading || refreshing || loadingMore || rows.size >= total) return
+                val generation = listGeneration
                 val at = rows.size
                 val requestQuery = query
                 val requestView = view
@@ -121,8 +144,8 @@ fun KnowledgeScreen(
                 moreError = ""
                 scope.launch {
                     try {
-                        val page = repo.list(requestQuery, requestView, at, token, cursor)
-                        if (requestQuery == query && requestView == view) {
+                        val page = repo.list(requestQuery, requestView, at, token, cursor, category, collection, tag)
+                        if (listGeneration == generation && requestQuery == query && requestView == view) {
                             rows = (rows + page.items).distinctBy { it.id }
                             cursor = page.nextCursor
                             total = if (view == "for_you" && cursor == null) rows.size else page.total
@@ -130,9 +153,12 @@ fun KnowledgeScreen(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        moreError = e.localizedMessage ?: "加载更多失败"
+                        if (generation == listGeneration) {
+                            if (e is KnowledgeHttpException && e.status == 409) refresh++
+                            else moreError = e.localizedMessage ?: "加载更多失败"
+                        }
                     } finally {
-                        loadingMore = false
+                        if (generation == listGeneration) loadingMore = false
                     }
                 }
             }
@@ -168,10 +194,21 @@ fun KnowledgeScreen(
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 )
+                if (filterOpen) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(category, { category = it }, Modifier.weight(1f), label = { Text("学科") }, singleLine = true)
+                        OutlinedTextField(collection, { collection = it }, Modifier.weight(1f), label = { Text("专栏") }, singleLine = true)
+                        OutlinedTextField(tag, { tag = it }, Modifier.weight(1f), label = { Text("标签") }, singleLine = true)
+                    }
+                }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    item {
+                        FilterChip(filterOpen || category.isNotBlank() || collection.isNotBlank() || tag.isNotBlank(),
+                            { filterOpen = !filterOpen }, label = { Text("筛选") })
+                    }
                     items(
                         knowledgeViews(feedEnabled),
                         key = { it.first },
@@ -224,6 +261,15 @@ fun KnowledgeScreen(
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            if (view != "history" && listOf(query, category, collection, tag).all { it.isBlank() }) {
+                                resume?.let { last ->
+                                    item(key = "resume/" + last.id) {
+                                        TextButton(onClick = { reader = KnowledgeLinks.reader(last.id) }) {
+                                            Text("继续阅读 · " + last.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
                             items(rows, key = { it.id }) { row ->
                                 val visible by remember(row.id, listState) {
                                     derivedStateOf {
@@ -322,7 +368,7 @@ private fun KnowledgeCard(
                     )
                 }
                 Text(
-                    listOf(row.author, row.category).filter(String::isNotBlank).joinToString(" · "),
+                    listOf(row.author, row.category, if (row.progress > 0) "已读 "+(row.progress*100).toInt()+"%" else "").filter(String::isNotBlank).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

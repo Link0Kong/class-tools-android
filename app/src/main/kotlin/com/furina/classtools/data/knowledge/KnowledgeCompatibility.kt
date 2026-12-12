@@ -14,6 +14,7 @@ internal fun knowledgeViews(feedEnabled: Boolean?): List<Pair<String, String>> {
         "latest" to "最新",
         "recommended" to "编辑精选",
         "popular" to "热门",
+        "recent" to "最近更新",
         "bookmarks" to "收藏",
         "history" to "最近阅读",
     )

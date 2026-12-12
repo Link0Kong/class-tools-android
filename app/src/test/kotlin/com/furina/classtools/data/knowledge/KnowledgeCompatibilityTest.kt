@@ -6,7 +6,7 @@ import org.junit.Test
 class KnowledgeCompatibilityTest {
     @Test fun olderServiceHidesRecommendationsAndPersonalEntries() {
         assertEquals(
-            listOf("latest", "recommended", "popular", "bookmarks", "history"),
+            listOf("latest", "recommended", "popular", "recent", "bookmarks", "history"),
             knowledgeViews(false).map { it.first },
         )
         assertEquals("最新", knowledgeViews(false).first().second)
