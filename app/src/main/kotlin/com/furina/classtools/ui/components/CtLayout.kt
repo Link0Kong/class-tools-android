@@ -88,7 +88,6 @@ import com.furina.classtools.ui.theme.CtSize
 import com.furina.classtools.ui.theme.CtSpace
 import com.furina.classtools.ui.theme.CtTypeScale
 import com.furina.classtools.ui.theme.ctPressFeedback
-import com.furina.classtools.ui.theme.harmonyTint
 import com.furina.classtools.ui.theme.rememberCtColors
 import com.furina.classtools.ui.theme.rememberReduceMotion
 import androidx.compose.animation.core.animateFloatAsState
@@ -296,22 +295,7 @@ fun CtListRow(
         horizontalArrangement = Arrangement.spacedBy(CtSpace.md),
     ) {
         if (icon != null) {
-            val iconColor = accent ?: c.textSecondary
-            Surface(
-                shape = CtShape.tile,
-                color = harmonyTint(iconColor),
-                contentColor = iconColor,
-                modifier = Modifier.size(CtSize.glyphBox),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = iconColor,
-                        modifier = Modifier.size(CtSize.icon),
-                    )
-                }
-            }
+            CtIconBadge(icon = icon, color = accent ?: c.textSecondary, glyph = CtSize.icon)
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(CtSpace.xxs)) {
             Text(
@@ -809,9 +793,15 @@ fun CtTag(
 
 /** Small status labels use their own opaque, tinted fill so the pixel behind a card cannot dilute the text. */
 internal fun tagColors(tint: Color, colors: CtColor): Pair<Color, Color> {
-    if (!colors.dark) return harmonyTint(tint) to tint
+    return badgeColors(tint, colors, if (colors.dark) 7.0 else 4.5)
+}
+
+/** 先合成实色底，再仅调整不够清晰的前景。壁纸取色和自选背景共用这一对颜色。 */
+internal fun badgeColors(tint: Color, colors: CtColor, target: Double = 4.5): Pair<Color, Color> {
     val fill = tint.layerOver(colors.containerLow, 0.12f)
-    return fill to adjustInk(tint, Color.White) { lucidContrastRatio(it, fill) >= 7.0 }
+    val toward = if (colors.dark) Color.White else Color.Black
+    val ink = adjustInk(tint.copy(alpha = 1f), toward) { lucidContrastRatio(it, fill) >= target }
+    return fill to ink
 }
 
 /** 图标块（40dp 默认；30dp 小号）：淡色 tint 底 + 圆角图标。 */
@@ -825,17 +815,18 @@ fun CtIconBadge(
 ) {
     val c = rememberCtColors()
     val tint = color ?: c.textSecondary
+    val (fill, ink) = remember(tint, c) { badgeColors(tint, c) }
     Surface(
         modifier = modifier.size(box),
         shape = RoundedCornerShape(box * 0.3f),
-        color = harmonyTint(tint),
-        contentColor = tint,
+        color = fill,
+        contentColor = ink,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = tint,
+                tint = ink,
                 modifier = Modifier.size(glyph),
             )
         }

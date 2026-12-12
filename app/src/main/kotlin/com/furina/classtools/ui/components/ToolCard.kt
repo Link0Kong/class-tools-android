@@ -33,7 +33,6 @@ import com.furina.classtools.ui.theme.CtTypeScale
 import com.furina.classtools.ui.components.background.CtGlassSurface
 import com.furina.classtools.ui.theme.ctPressFeedback
 import com.furina.classtools.ui.components.background.CtGlassSurface
-import com.furina.classtools.ui.theme.harmonyTint
 import com.furina.classtools.ui.components.background.CtGlassSurface
 import com.furina.classtools.ui.theme.rememberCtColors
 import com.furina.classtools.ui.components.background.CtGlassSurface
@@ -86,23 +85,7 @@ fun ToolCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(CtSpace.md),
                 ) {
-                    Surface(
-                        shape = CtShape.tile,
-                        color = harmonyTint(accent.tintRef),
-                        contentColor = accent.textRef,
-                    ) {
-                        Box(
-                            modifier = Modifier.size(CtSize.glyphBox),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = tool.icon,
-                                contentDescription = null,
-                                tint = accent.tintRef,
-                                modifier = Modifier.size(CtSize.iconLarge),
-                            )
-                        }
-                    }
+                    CtIconBadge(icon = tool.icon, color = accent.tintRef)
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(CtSpace.xxs),

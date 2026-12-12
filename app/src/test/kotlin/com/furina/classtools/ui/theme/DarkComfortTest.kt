@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.toArgb
 import com.furina.classtools.data.background.CtBackgroundPreset
 import com.furina.classtools.ui.components.background.darkBackdropAlpha
 import com.furina.classtools.ui.components.background.darkActionFill
+import com.furina.classtools.ui.components.badgeColors
 import com.furina.classtools.ui.components.tagColors
 import com.furina.classtools.ui.components.background.darkGlassMaterial
 import java.util.Locale
@@ -28,6 +29,27 @@ class DarkComfortTest {
         check("lighter side of AA boundary", Color(0xFF767676), Color.White, 4.5)
         assertTrue(lucidContrastRatio(Color(0xFF777777), Color.White) < 4.5)
         assertEquals(Color(0xFF808080), Color.White.copy(alpha = 0.5f).compositeOver(Color.Black))
+    }
+
+    @Test fun tagAndIconContrastAcrossThemesAndPresets() {
+        for (dark in listOf(false, true)) for (preset in presets) {
+            val scheme = if (dark) CtDarkColorScheme else CtLightColorScheme
+            for (dynamic in listOf(null, scheme.copy(primary = Color(0xFF89A0B8)))) {
+                val (resolved, colors) = resolveThemeColors(dark, preset, dynamic)
+                val accents = ctAccentsOf(dark)
+                val tools = listOf("teal", "blue", "sand", "leaf", "plum", "clay", "amber", "water")
+                val tints = tools.map { accents.family(it).tintRef } +
+                    listOf(resolved.primary, resolved.error, Color.White, Color.Black, Color.Gray.copy(alpha = .5f))
+                for (tint in tints) {
+                    val (fill, ink) = badgeColors(tint, colors)
+                    assertEquals(1f, fill.alpha, 0f)
+                    assertEquals(1f, ink.alpha, 0f)
+                    check("icon $dark $preset", ink, fill, 4.5)
+                    val (tag, label) = tagColors(tint, colors)
+                    check("label $dark $preset", label, tag, if (dark) 7.0 else 4.5)
+                }
+            }
+        }
     }
 
     @Test fun brandPresetsRemainDistinctAndKeepTheirIds() {

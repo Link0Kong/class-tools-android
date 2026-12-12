@@ -61,7 +61,6 @@ import com.furina.classtools.ui.theme.CtText
 import com.furina.classtools.ui.theme.CtTypeScale
 import com.furina.classtools.ui.theme.HarmonyTokens
 import com.furina.classtools.ui.theme.ctPressFeedback
-import com.furina.classtools.ui.theme.harmonyTint
 import com.furina.classtools.ui.theme.rememberCtColors
 import com.furina.classtools.ui.theme.rememberHarmonyColors
 import com.furina.classtools.ui.theme.uiAccentOf
@@ -168,21 +167,7 @@ internal fun HomeIconBadge(
     size: Int = 30,
     iconSize: Int = 17,
 ) {
-    Surface(
-        modifier = modifier.size(size.dp),
-        shape = RoundedCornerShape((size * 0.3f).dp),
-        color = harmonyTint(accent),
-        contentColor = accent,
-    ) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(iconSize.dp),
-            )
-        }
-    }
+    CtIconBadge(icon = icon, modifier = modifier, color = accent, box = size.dp, glyph = iconSize.dp)
 }
 
 /**
